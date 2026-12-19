@@ -744,9 +744,10 @@
   function openFolderPicker() {
     const input = document.createElement('input');
     input.type = 'file'; input.multiple = true;
-    input.accept = '.pdf,.docx,.txt';
-    // المتصفحات التي لا تدعم اختيار مجلد (بعض الجوالات) تختار ملفات متعددة بدلاً منه
+    // نافذة اختيار المجلد في ويندوز تعرض المجلدات فقط (لا الملفات) — هذا طبيعي؛ الملفات تُقرأ بعد «Select Folder».
+    // المتصفحات التي لا تدعم اختيار مجلد (بعض الجوالات) تختار ملفات متعددة بدلاً منه، ومعها فقط نحدد الصيغ.
     if ('webkitdirectory' in input) input.webkitdirectory = true;
+    else input.accept = '.pdf,.docx,.txt';
     input.addEventListener('change', () => folderModal(Array.from(input.files || [])));
     input.click();
   }
@@ -926,7 +927,7 @@
     const subjects = [...new Set(books.map(b => b.subject))].sort((a, b) => N(a).localeCompare(N(b), 'ar'));
     view.innerHTML = `${pageHead('المكتبة الخاصة', 'مكتبتك الشخصية. الكتب المعروضة هي قائمة الكتب المطلوبة، ولا يصبح أي كتاب قابلاً للبحث الكامل إلا بعد إضافة ملفه فعلياً.',
       `<button class="btn btn-primary" id="addBook">${icon('plus')} إضافة كتاب</button>
-       <button class="btn btn-outline" id="pickFolder">${icon('folder')} اختيار مجلد</button>
+       <button class="btn btn-outline" id="pickFolder" title="افتح المجلد ثم اضغط Select Folder — نافذة ويندوز تعرض المجلدات فقط ولا تُظهر الملفات، وهذا طبيعي">${icon('folder')} اختيار مجلد</button>
        <button class="btn btn-outline" id="driveBtn">${icon('drive')} Google Drive</button>`)}
       <div class="card toolbar">
         <div class="search-input sm">${icon('search')}<input id="libQ" type="search" placeholder="تصفية باسم الكتاب أو المؤلف (للبحث داخل النصوص استخدم محرك البحث)…" title="هذا المربع يصفّي قائمة الكتب بالعنوان أو المؤلف فقط. للبحث عن كلمة داخل نصوص الكتب استخدم «محرك البحث العلمي»." aria-label="تصفية الكتب بالعنوان أو المؤلف" value="${esc(libState.q)}"></div>
