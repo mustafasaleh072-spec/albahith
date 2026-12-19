@@ -724,32 +724,188 @@
   const libState = { q: '', author: '', subject: '', sort: 'title', view: Store.get('libView', 'grid'), page: 1 };
   const PAGE_SIZE = 24;
 
+  /* إضافة مجلد كامل: كل ملف يصير كتاباً جديداً (اسمه من اسم الملف) أو يُربط بكتاب موجود يطابق اسمه */
+  const FOLDER_MAX = 500;
+  const extOf = name => (name.split('.').pop() || '').toLowerCase();
+
+  // أفضل كتاب موجود يطابق اسم الملف (أطول عنوان يحتويه اسم الملف أو العكس)
+  function matchBook(fileName, books) {
+    const fn = N(titleFromFile(fileName));
+    if (fn.length < 3) return null;
+    let best = null, bestLen = 0;
+    for (const b of books) {
+      const bt = N(b.title);
+      if (bt.length < 4) continue;
+      if ((fn.includes(bt) || bt.includes(fn)) && bt.length > bestLen) { best = b; bestLen = bt.length; }
+    }
+    return best;
+  }
+
   function openFolderPicker() {
     const input = document.createElement('input');
-    input.type = 'file'; input.webkitdirectory = true; input.multiple = true;
-    input.addEventListener('change', () => {
-      const all = Array.from(input.files || []);
-      const sup = all.filter(f => Library.SUPPORTED.includes((f.name.split('.').pop() || '').toLowerCase()));
-      modal({
-        title: 'اختيار مجلد من الجهاز (واجهة تجريبية)', wide: true,
-        body: `<div class="notice notice-warn">${icon('info')}<div>هذه <strong>واجهة تجريبية</strong>: عُرضت قائمة الملفات فقط، ولم تُنسخ أو تُربط بأي كتاب. في المرحلة القادمة ستُطابَق الملفات مع الكتب أو تُضاف ككتب جديدة بعد تأكيدك.</div></div>
-          <p>عُثر على <strong>${fmt(all.length)}</strong> ملف، منها <strong>${fmt(sup.length)}</strong> بصيغ مدعومة (PDF و DOCX و TXT).</p>
-          ${sup.length ? `<div class="folder-list">${sup.slice(0, 300).map(f => `<div><span>${esc(f.webkitRelativePath || f.name)}</span><span class="muted">${fmtBytes(f.size)}</span></div>`).join('')}</div>` : ''}`,
-        actions: [{ label: 'إغلاق', cls: 'btn-primary' }]
-      });
-    });
+    input.type = 'file'; input.multiple = true;
+    input.accept = '.pdf,.docx,.txt';
+    // المتصفحات التي لا تدعم اختيار مجلد (بعض الجوالات) تختار ملفات متعددة بدلاً منه
+    if ('webkitdirectory' in input) input.webkitdirectory = true;
+    input.addEventListener('change', () => folderModal(Array.from(input.files || [])));
     input.click();
   }
 
+  function folderModal(all) {
+    if (!all.length) return;
+    const sup = all.filter(f => Library.SUPPORTED.includes(extOf(f.name)))
+      .sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, 'ar'));
+    const rows = sup.slice(0, FOLDER_MAX);
+    const books = Library.all();
+    const plan = rows.map(f => {
+      const m = matchBook(f.name, books);
+      return { file: f, on: true, target: m ? m.id : '', title: titleFromFile(f.name), author: '' };
+    });
+    const bookOpts = books.slice().sort((a, b) => N(a.title).localeCompare(N(b.title), 'ar'))
+      .map(b => `<option value="${esc(b.id)}">${esc(b.title)} — ${esc(b.author)}</option>`).join('');
+
+    const rowHtml = (p, i) => `<div class="fold-row" data-i="${i}">
+        <label class="fold-check"><input type="checkbox" data-on ${p.on ? 'checked' : ''}>
+          <span class="fold-name" title="${esc(p.file.webkitRelativePath || p.file.name)}">${esc(p.file.webkitRelativePath || p.file.name)}</span>
+          <span class="small muted">${esc(extOf(p.file.name).toUpperCase())} · ${fmtBytes(p.file.size)}</span></label>
+        <div class="fold-fields">
+          <select class="select" data-target aria-label="الكتاب الذي يُضاف إليه الملف">
+            <option value="">كتاب جديد</option>${bookOpts}
+          </select>
+          <input class="input" data-title value="${esc(p.title)}" placeholder="اسم الكتاب" aria-label="اسم الكتاب" ${p.target ? 'hidden' : ''}>
+          <input class="input" data-author placeholder="المؤلف (اختياري)" aria-label="المؤلف" ${p.target ? 'hidden' : ''}>
+          ${p.target ? `<span class="status status-ready fold-match">مطابق لكتاب في مكتبتك</span>` : ''}
+        </div>
+      </div>`;
+
+    let closeFn = null, busy = false;
+    const countOn = () => plan.filter(p => p.on).length;
+
+    modal({
+      title: 'إضافة كتب من مجلد', wide: true,
+      body: `<p>عُثر على <strong>${fmt(all.length)}</strong> ملف، منها <strong>${fmt(sup.length)}</strong> بصيغ مدعومة (PDF و DOCX و TXT).
+          ${sup.length > FOLDER_MAX ? `<br><span class="muted">تُعرض أول ${fmt(FOLDER_MAX)} ملف فقط؛ أضف الباقي على دفعة ثانية.</span>` : ''}</p>
+        ${rows.length ? `
+        <p class="hint">كل ملف يُضاف <strong>كتاباً جديداً</strong> باسم الملف (يمكنك تعديله)، أو يُربط بكتاب موجود إذا اخترته من القائمة. الملفات التي يطابق اسمها كتاباً في مكتبتك اختيرت له تلقائياً.</p>
+        <div class="fold-tools">
+          <label class="fold-all"><input type="checkbox" id="foldAll" checked> تحديد الكل</label>
+          <input class="input" id="foldAuthor" placeholder="مؤلف واحد لكل الكتب الجديدة (اختياري)" aria-label="مؤلف موحّد للكتب الجديدة">
+        </div>
+        <div class="fold-list">${plan.map(rowHtml).join('')}</div>
+        <p class="hint">بعد الإضافة يُستخرج نص الملفات واحداً بعد الآخر. ملف PDF المصوَّر يحتاج تعرّفاً ضوئياً تبدؤه من صفحة كتابه لأنه يأخذ وقتاً طويلاً.</p>
+        <div id="foldProg"></div>` : `<div class="notice notice-warn">${icon('info')}<div>لا توجد في هذا المجلد ملفات بصيغة مدعومة.</div></div>`}`,
+      onOpen: (root, close) => {
+        closeFn = close;
+        if (!rows.length) return;
+        const btn = $('[data-act="0"]', root);
+        const refresh = () => { btn.textContent = `إضافة المحدد (${fmt(countOn())})`; btn.disabled = !countOn() || busy; $('#foldAll', root).checked = countOn() === plan.length; };
+        $$('.fold-row', root).forEach(row => {
+          const p = plan[+row.dataset.i];
+          const sel = $('[data-target]', row), ti = $('[data-title]', row), au = $('[data-author]', row);
+          sel.value = p.target;
+          $('[data-on]', row).addEventListener('change', e => { p.on = e.target.checked; row.classList.toggle('off', !p.on); refresh(); });
+          sel.addEventListener('change', () => {
+            p.target = sel.value; ti.hidden = au.hidden = !!p.target;
+            const tag = $('.fold-match', row); if (tag) tag.remove();
+          });
+          ti.addEventListener('input', () => { p.title = ti.value; });
+          au.addEventListener('input', () => { p.author = au.value; });
+        });
+        $('#foldAll', root).addEventListener('change', e => {
+          plan.forEach(p => p.on = e.target.checked);
+          $$('.fold-row', root).forEach(r => { $('[data-on]', r).checked = e.target.checked; r.classList.toggle('off', !e.target.checked); });
+          refresh();
+        });
+        refresh();
+      },
+      actions: rows.length ? [
+        { label: 'إضافة المحدد', cls: 'btn-primary', onClick: root => { if (!busy) runFolderImport(root); return false; } },
+        { label: 'إلغاء' }
+      ] : [{ label: 'إغلاق', cls: 'btn-primary' }]
+    });
+
+    async function runFolderImport(root) {
+      const todo = plan.filter(p => p.on);
+      if (!todo.length) return;
+      const bad = todo.find(p => !p.target && !(p.title || '').trim());
+      if (bad) { toast('اسم الكتاب مطلوب: ' + bad.file.name, 'error'); return; }
+      busy = true;
+      $$('button, input, select', root).forEach(el => el.disabled = true);
+      const prog = $('#foldProg', root);
+      const shared = ($('#foldAuthor', root).value || '').trim();
+      let newBooks = 0, linked = 0, files = 0, queued = 0, failed = 0;
+      for (let i = 0; i < todo.length; i++) {
+        const p = todo[i];
+        prog.innerHTML = `<p class="hint"><span class="spin" aria-hidden="true"></span> جارٍ الإضافة: ${fmt(i + 1)} من ${fmt(todo.length)} — ${esc(p.file.name)}</p>${progressBar(i / todo.length)}`;
+        try {
+          let bookId = p.target;
+          if (!bookId) {
+            const b = Library.addBook({ title: p.title.trim(), author: (p.author || '').trim() || shared || 'غير محدد' });
+            bookId = b.id; newBooks++;
+          } else linked++;
+          const r = await addFilesToBook(bookId, [p.file], { quiet: true });
+          files += r.added; queued += r.queued; failed += r.failed;
+        } catch (e) {
+          console.error(e); failed++;
+          if (Store.isQuotaError && Store.isQuotaError(e) || (TextDB.isQuotaError && TextDB.isQuotaError(e))) {
+            toast('امتلأت مساحة التخزين في المتصفح — توقفت الإضافة', 'error'); break;
+          }
+        }
+      }
+      busy = false;
+      if (closeFn) closeFn();
+      const parts = [];
+      if (newBooks) parts.push(`${fmt(newBooks)} كتاب جديد`);
+      if (linked) parts.push(`${fmt(linked)} ملف رُبط بكتاب موجود`);
+      toast(`تمت الإضافة: ${parts.join('، ') || 'لا شيء'}${queued ? ` — بدأ استخراج النص (${fmt(queued)} ملف)` : ''}${failed ? ` — تعذّر ${fmt(failed)}` : ''}`, failed && !files ? 'error' : 'success');
+      updateNavBadges && updateNavBadges();
+      if (currentRoute()[0] === 'library') Views.library(); else location.hash = '#/library';
+    }
+  }
+
+  // اسم مقترح للكتاب من اسم الملف: بلا امتداد، والشرطات والشرطات السفلية مسافات
+  const titleFromFile = name => name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+
   function addBookModal() {
+    let picked = null;
     modal({
       title: 'إضافة كتاب جديد إلى المكتبة',
       body: `<div class="form-grid">
           <div class="field full"><label class="field-label" for="nbTitle">اسم الكتاب *</label><input class="input" id="nbTitle" required></div>
           <div class="field"><label class="field-label" for="nbAuthor">المؤلف *</label><input class="input" id="nbAuthor" required></div>
           <div class="field"><label class="field-label" for="nbSubject">الموضوع</label><input class="input" id="nbSubject" placeholder="مثال: علوم الحديث"></div>
+          <div class="field full">
+            <span class="field-label">ملف الكتاب <span class="muted">(اختياري)</span></span>
+            <div class="nb-file">
+              <button type="button" class="btn btn-outline btn-sm" id="nbPick">${icon('upload')} اختيار ملف</button>
+              <span class="small muted" id="nbFileName">PDF أو DOCX أو TXT — يمكنك إضافته لاحقاً من صفحة الكتاب</span>
+              <button type="button" class="btn btn-ghost btn-sm" id="nbClear" hidden>إزالة</button>
+              <input type="file" id="nbFile" accept=".pdf,.docx,.txt" hidden>
+            </div>
+          </div>
         </div>
-        <p class="hint">يُضاف الكتاب كبطاقة بحالة «لم تتم إضافة الملف بعد»، ثم يمكنك إرفاق ملفه من صفحة تفاصيله.</p>`,
+        <p class="hint">مع الملف: يبدأ استخراج نصه مباشرة بعد الإضافة. بدونه: يُضاف الكتاب كبطاقة بحالة «لم تتم إضافة الملف بعد».</p>`,
+      onOpen: root => {
+        const inp = $('#nbFile', root), nameEl = $('#nbFileName', root), clr = $('#nbClear', root);
+        $('#nbPick', root).addEventListener('click', () => inp.click());
+        inp.addEventListener('change', () => {
+          const f = inp.files && inp.files[0];
+          if (!f) return;
+          const ext = (f.name.split('.').pop() || '').toLowerCase();
+          if (!Library.SUPPORTED.includes(ext)) { toast('صيغة غير مدعومة: ' + f.name, 'error'); inp.value = ''; return; }
+          picked = f;
+          nameEl.textContent = `${f.name} — ${fmtBytes(f.size)}`;
+          nameEl.classList.remove('muted');
+          clr.hidden = false;
+          const t = $('#nbTitle', root);
+          if (!t.value.trim()) t.value = titleFromFile(f.name);
+        });
+        clr.addEventListener('click', () => {
+          picked = null; inp.value = '';
+          nameEl.textContent = 'PDF أو DOCX أو TXT — يمكنك إضافته لاحقاً من صفحة الكتاب';
+          nameEl.classList.add('muted'); clr.hidden = true;
+        });
+      },
       actions: [
         { label: 'إضافة الكتاب', cls: 'btn-primary', onClick: root => {
           const title = $('#nbTitle', root).value.trim(), author = $('#nbAuthor', root).value.trim();
@@ -757,6 +913,7 @@
           const b = Library.addBook({ title, author, subject: $('#nbSubject', root).value.trim() });
           toast('تمت إضافة الكتاب', 'success');
           location.hash = '#/book/' + encodeURIComponent(b.id);
+          if (picked) { const f = picked; setTimeout(() => handleFiles(b.id, [f]), 0); }
         } },
         { label: 'إلغاء' }
       ]
@@ -1066,7 +1223,15 @@
   async function handleFiles(bookId, fileList) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
-    let added = 0, indexed = 0, queued = 0;
+    const { added, indexed, queued } = await addFilesToBook(bookId, files);
+    if (queued) toast(`بدأ استخراج النص (${fmt(queued)} ملف) — تابع التقدم في صفحة الكتاب`, 'success');
+    else if (indexed) toast(`أُضيف ${fmt(added)} ملف وفُهرس للبحث`, 'success');
+    Views.book(bookId);
+  }
+
+  // إضافة ملفات إلى كتاب دون تغيير الصفحة المعروضة (تُستعمل أيضاً في إضافة المجلد)
+  async function addFilesToBook(bookId, files, { quiet = false } = {}) {
+    let added = 0, indexed = 0, queued = 0, failed = 0;
     for (const f of files) {
       // الملف نفسه أُضيف سابقاً وهو مصوَّر؟ نربطه بسجله لاستئناف التعرّف الضوئي بدل تكراره
       const same = Library.findSame(bookId, f.name, f.size);
@@ -1082,22 +1247,21 @@
         const wasRunning = same.phase === 'ocr' && (same.ocrDone || 0) > 0 && (same.ocrDone || 0) < (same.pagesTotal || 0);
         if (wasRunning) {
           Extractor.startOcr(bookId, same.id, { from: same.ocrFrom || 1, to: same.ocrTo || same.pagesTotal });
-          toast(`استُؤنف التعرّف الضوئي من حيث توقف (${fmt(same.ocrDone)} صفحة منجزة)`, 'success');
+          if (!quiet) toast(`استُؤنف التعرّف الضوئي من حيث توقف (${fmt(same.ocrDone)} صفحة منجزة)`, 'success');
         } else {
           if (!same.scanned) Library.updateFile(bookId, same.id, { scanned: true, state: 'needs-ocr' });
-          toast('رُبط الملف بسجله — اختر الصفحات ثم اضغط «بدء التعرّف الضوئي»', 'success');
+          if (!quiet) toast('رُبط الملف بسجله — اختر الصفحات ثم اضغط «بدء التعرّف الضوئي»', 'success');
         }
+        added++;
         continue;
       }
       const r = await Library.addFile(bookId, f);
-      if (!r.ok) { toast(r.reason, 'error'); continue; }
+      if (!r.ok) { failed++; if (!quiet) toast(r.reason, 'error'); continue; }
       added++;
       if (r.meta.indexed) indexed++;
       if (r.needsExtraction) { Extractor.enqueue(bookId, r.meta.id, f); queued++; }
     }
-    if (queued) toast(`بدأ استخراج النص (${fmt(queued)} ملف) — تابع التقدم في صفحة الكتاب`, 'success');
-    else if (indexed) toast(`أُضيف ${fmt(added)} ملف وفُهرس للبحث`, 'success');
-    Views.book(bookId);
+    return { added, indexed, queued, failed };
   }
 
   /* ---------- مقارنة الأقوال ---------- */

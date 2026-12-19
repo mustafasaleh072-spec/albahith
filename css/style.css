@@ -189,6 +189,8 @@ p { margin: 0; }
 .btn-danger:hover { background: var(--danger-soft); }
 .btn-sm { padding: 6px 11px; font-size: .85rem; border-radius: 8px; }
 .btn-sm .ic { width: 16px; height: 16px; }
+.nb-file { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border: 1px dashed var(--border, #ccd); border-radius: 10px; }
+.nb-file #nbFileName { flex: 1; min-width: 160px; word-break: break-all; }
 .btn[disabled], .btn.is-disabled { opacity: .5; cursor: not-allowed; }
 .btn-link { background: none; border: none; color: var(--gold); cursor: pointer; padding: 0; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
 .icon-btn {
@@ -709,6 +711,21 @@ p { margin: 0; }
 .folder-list { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; margin-top: 12px; }
 .folder-list div { display: flex; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: .86rem; }
 .folder-list div:last-child { border-bottom: none; }
+/* إضافة مجلد */
+.fold-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 10px 0; }
+.fold-tools .input { flex: 1; min-width: 200px; }
+.fold-all { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; cursor: pointer; }
+.fold-list { max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
+.fold-row { padding: 10px 12px; border-bottom: 1px solid var(--border); display: grid; gap: 8px; }
+.fold-row:last-child { border-bottom: none; }
+.fold-row.off { opacity: .5; }
+.fold-check { display: flex; align-items: center; gap: 8px; cursor: pointer; min-width: 0; }
+.fold-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9rem; }
+.fold-fields { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(150px, 1.4fr) minmax(120px, 1fr); gap: 8px; align-items: center; }
+.fold-fields .input, .fold-fields .select { padding-top: 7px; padding-bottom: 7px; font-size: .88rem; }
+.fold-fields .input[hidden] { display: none; }
+.fold-match { justify-self: start; }
+@media (max-width: 640px) { .fold-fields { grid-template-columns: 1fr; } }
 
 /* ---------------- Responsive ---------------- */
 @media (max-width: 1100px) {

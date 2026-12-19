@@ -317,7 +317,8 @@ window.Library = (function () {
   function addBook({ title, author, subject, death, openitiBook }) {
     const list = custom();
     const book = {
-      id: 'custom-' + Date.now().toString(36), title, author, authorFull: author,
+      // لاحقة عشوائية حتى لا تتكرر المعرّفات عند إضافة كتب كثيرة في اللحظة نفسها (إضافة مجلد)
+      id: 'custom-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title, author, authorFull: author,
       subject: subject || 'غير مصنف', death: death || null, volumes: null, pages: null,
       tone: Math.floor(Math.random() * 8), builtin: false
     };
