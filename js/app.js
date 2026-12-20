@@ -499,7 +499,7 @@
       <div class="entry-grid">
         ${entry('١', 'shamela', 'cloud', 'المكتبة الشاملة السحابية', 'بحث حقيقي في نحو ٨٧٠٠ كتاب تراثي من مدوّنة OpenITI المفتوحة (أغلبها منقول من الشاملة): بالعنوان والمؤلف، وبالعبارة داخل الكتب التي تختارها، مع استيرادها إلى مكتبتك.', 'متصل — OpenITI', 'green')}
         ${entry('٢', 'library', 'books', 'المكتبة الخاصة', 'مكتبتك الشخصية: أضف ملفات كتبك بصيغ PDF و DOCX و TXT وابحث فيها، مع بقاء الملفات على جهازك.', `${fmt(books.length)} كتب · ${fmt(withFiles)} بملفات`, 'green')}
-        ${entry('٣', 'ocr', 'pen', 'تحويل الكتابة اليدوية', 'حوّل المخطوطات والكتابة اليدوية العربية إلى نص إلكتروني بوضعي «نقل حرفي» و«نص منقّح».', 'يعمل محلياً — دقته أعلى في المطبوع', 'gold')}
+        ${entry('٣', 'ocr', 'pen', 'تحويل الكتابة اليدوية', 'حوّل المخطوطات والكتابة اليدوية العربية إلى نص إلكتروني بوضعي «نقل حرفي» و«نص منقّح».', 'المخطوطات عبر Gemini (مجاني بمفتاح) · المطبوع محلياً', 'gold')}
       </div>
 
       <div class="two-col" style="margin-top:18px">
@@ -1359,11 +1359,33 @@
   };
 
   /* ---------- تحويل الكتابة اليدوية ---------- */
-  const ocrState = { url: null, name: '', type: '', mode: 'literal', zoom: 1, rot: 0 };
+  const ocrState = { url: null, name: '', type: '', mode: 'literal', zoom: 1, rot: 0, pages: 0, from: 1, to: 1 };
+  let ocrAbort = null;
+
+  // صورة (JPG/PNG) مصغّرة إلى حد أقصى قبل إرسالها
+  async function imageFileToDataUrl(file, maxSide = 2400) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('تعذّر فتح الصورة')); i.src = url; });
+      const s = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      const out = c.toDataURL('image/jpeg', 0.9); c.width = 0; return out;
+    } finally { URL.revokeObjectURL(url); }
+  }
+
   Views.ocr = () => {
     const drafts = Store.get('ocrDraft', { literal: '', revised: '' });
-    view.innerHTML = `${pageHead('تحويل الكتابة اليدوية إلى نص إلكتروني', 'ارفع صورة أو ملف PDF لصفحة مكتوبة بخط اليد، ثم استخرج النص بوضع «نقل حرفي» أو «نص منقّح». الأولوية للغة العربية.')}
-      <div class="notice notice-warn">${icon('info')}<div><strong>التعرّف الضوئي يعمل محلياً على جهازك</strong> (Tesseract، مجاني، ولا يُرفع الملف إلى أي جهة). دقته جيدة نسبياً مع <strong>النص العربي المطبوع</strong>، لكنها <strong>ضعيفة مع الخط اليدوي والمخطوطات</strong>؛ فراجع الناتج دائماً على الصورة. وضع «النص المنقّح» يتطلب نموذج ذكاء اصطناعي ولم يُفعّل بعد، ويمكنك الكتابة فيه يدوياً.</div></div>
+    const engine = () => Store.get('ocrEngine', 'gemini');
+    view.innerHTML = `${pageHead('تحويل الكتابة اليدوية إلى نص إلكتروني', 'ارفع صورة أو ملف PDF لمخطوطة أو صفحة مكتوبة بخط اليد، ثم استخرج النص بوضع «نقل حرفي» أو «نص منقّح». الأولوية للغة العربية.')}
+      <div class="card ocr-engine">
+        <span class="field-label">محرك القراءة</span>
+        <div class="seg" role="radiogroup" aria-label="محرك القراءة">
+          <label><input type="radio" name="oEng" value="gemini" ${engine() === 'gemini' ? 'checked' : ''}><span>Gemini — للمخطوطات والخط اليدوي</span></label>
+          <label><input type="radio" name="oEng" value="local" ${engine() === 'local' ? 'checked' : ''}><span>محلي — للنص المطبوع</span></label>
+        </div>
+        <div id="oEngNote"></div>
+      </div>
       <div class="ocr-grid">
         <div class="card">
           <h3 class="card-title">${icon('image')} الصفحة الأصلية</h3>
@@ -1382,13 +1404,21 @@
             <button class="tab" role="tab" data-omode="revised">نص منقّح</button>
           </div>
           <p class="mode-desc" id="oModeDesc"></p>
+          <div class="ocr-range" id="oRange" hidden>
+            <label>من صفحة <input class="input" type="number" id="oFrom" min="1" value="1"></label>
+            <label>إلى <input class="input" type="number" id="oTo" min="1" value="1"></label>
+            <span class="small muted" id="oPagesInfo"></span>
+          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-primary" id="oExtract">${icon('sparkle')} استخراج النص</button>
+            <button class="btn btn-outline" id="oRevise" hidden>${icon('sparkle')} تنقيح النقل الحرفي</button>
+            <button class="btn btn-ghost" id="oStop" hidden>إيقاف</button>
           </div>
           <div class="ocr-status" id="oStatus">${icon('info', 'ic-sm')} <span>لم يُرفع ملف بعد.</span></div>
           <textarea class="textarea ocr-text" id="oText" aria-label="النص المستخرج"></textarea>
           <div class="ocr-status"><span id="oCount"></span></div>
           <div class="ocr-actions">
+            <button class="btn btn-primary btn-sm" id="oToLib">${icon('books')} إضافة إلى مكتبتي</button>
             <button class="btn btn-outline btn-sm" id="oCopy">${icon('copy')} نسخ النص</button>
             <button class="btn btn-outline btn-sm" id="oWord">${icon('download')} تصدير Word</button>
             <button class="btn btn-outline btn-sm" id="oPdf">${icon('download')} تصدير PDF</button>
@@ -1403,8 +1433,8 @@
       revised: 'نص منقّح: يصحح الأخطاء الإملائية ويوحّد الرسم مع الحفاظ التام على المعنى. يُحفظ منفصلاً عن النقل الحرفي.'
     };
     const placeholders = {
-      literal: 'سيظهر هنا النقل الحرفي بعد تفعيل محرك OCR. يمكنك الآن كتابة النص أو لصقه للتجربة…',
-      revised: 'سيظهر هنا النص المنقّح بعد تفعيل المحرك. يمكنك الآن كتابة النص أو لصقه للتجربة…'
+      literal: 'سيظهر هنا النقل الحرفي بعد «استخراج النص». يمكنك أيضاً كتابة النص أو لصقه وتعديله…',
+      revised: 'سيظهر هنا النص المنقّح بعد «تنقيح النقل الحرفي» (يتطلب Gemini)، أو اكتبه يدوياً…'
     };
     function setMode(m) {
       ocrState.mode = m;
@@ -1412,8 +1442,38 @@
       $('#oModeDesc').textContent = descs[m];
       ta.placeholder = placeholders[m];
       ta.value = Store.get('ocrDraft', { literal: '', revised: '' })[m] || '';
+      $('#oRevise').hidden = m !== 'revised';
       count();
     }
+
+    function renderEngineNote() {
+      const host = $('#oEngNote'); if (!host) return;
+      if (engine() === 'gemini') {
+        host.innerHTML = Gemini.ready()
+          ? `<div class="notice notice-green">${icon('info')}<div><strong>Gemini مفعّل</strong> (النموذج: <bdi>${esc(Gemini.getModel())}</bdi>). تُرسل صور الصفحات إلى Google للقراءة، وفي المستوى المجاني <strong>قد تستخدم Google المحتوى لتحسين منتجاتها</strong> — لا ترفع ما لا تريد مشاركته. الناتج مسودة آلية: الكلمات غير المقروءة تظهر [؟]، فراجعه دائماً على الصورة.</div></div>`
+          : `<div class="notice notice-warn">${icon('info')}<div><strong>Gemini غير مفعّل بعد.</strong> يحتاج مفتاح API مجاني من Google (دقيقة واحدة): افتح <a href="#/settings">الإعدادات</a> ← «قراءة المخطوطات بالذكاء الاصطناعي» وألصق المفتاح.</div></div>`;
+      } else {
+        host.innerHTML = `<div class="notice notice-warn">${icon('info')}<div><strong>المحرك المحلي (Tesseract)</strong> يعمل على جهازك مجاناً ولا يُرفع الملف إلى أي جهة. دقته جيدة مع <strong>النص العربي المطبوع</strong>، لكنه <strong>لا يقرأ الخط اليدوي والمخطوطات</strong> — استخدم Gemini لها.</div></div>`;
+      }
+    }
+    $$('input[name="oEng"]', view).forEach(r => r.addEventListener('change', () => { Store.set('ocrEngine', r.value); renderEngineNote(); renderRange(); }));
+    renderEngineNote();
+
+    function renderRange() {
+      const box = $('#oRange'); if (!box) return;
+      const isPdf = ocrState.file && /\.pdf$/i.test(ocrState.name);
+      box.hidden = !(isPdf && ocrState.pages > 1);
+      if (box.hidden) return;
+      $('#oFrom').max = $('#oTo').max = ocrState.pages;
+      $('#oFrom').value = ocrState.from; $('#oTo').value = ocrState.to;
+      $('#oPagesInfo').textContent = `عدد صفحات الملف: ${fmt(ocrState.pages)}` + (engine() === 'local' ? ' — المحرك المحلي يقرأ ٢٠ صفحة كحد أقصى هنا' : '');
+    }
+    ['oFrom', 'oTo'].forEach(id => $('#' + id).addEventListener('change', () => {
+      const n = ocrState.pages || 1;
+      let a = Math.max(1, Math.min(n, +$('#oFrom').value || 1)), b = Math.max(1, Math.min(n, +$('#oTo').value || n));
+      if (b < a) [a, b] = [b, a];
+      ocrState.from = a; ocrState.to = b; renderRange();
+    }));
     function count() {
       const t = ta.value.trim();
       $('#oCount').textContent = t ? `عدد الكلمات: ${fmt(t.split(/\s+/).length)} · عدد الأحرف: ${fmt(t.length)}` : '';
@@ -1452,9 +1512,15 @@
       const ok = /\.(jpe?g|png|pdf)$/i.test(f.name);
       if (!ok) { toast('الصيغ المدعومة: JPG، PNG، PDF', 'error'); return; }
       if (ocrState.url) URL.revokeObjectURL(ocrState.url);
-      Object.assign(ocrState, { url: URL.createObjectURL(f), name: f.name, type: f.type, zoom: 1, rot: 0, file: f });
+      Object.assign(ocrState, { url: URL.createObjectURL(f), name: f.name, type: f.type, zoom: 1, rot: 0, file: f, pages: 0, from: 1, to: 1, appendNext: false });
       renderPreview();
       setStatus(`<span class="status status-pending">جاهز للاستخراج</span> <span>${esc(f.name)} · ${fmtBytes(f.size)}</span>`);
+      renderRange();
+      if (/\.pdf$/i.test(f.name)) Extractor.pdfPageCount(f).then(n => {
+        if (ocrState.file !== f) return;
+        Object.assign(ocrState, { pages: n, from: 1, to: n });
+        renderRange();
+      }).catch(e => console.warn(e));
     }
     const oIn = $('#oIn'), oDz = $('#oDz');
     oDz.addEventListener('click', () => oIn.click());
@@ -1463,12 +1529,150 @@
     ['dragleave', 'drop'].forEach(ev => oDz.addEventListener(ev, e => { e.preventDefault(); oDz.classList.remove('drag'); }));
     oDz.addEventListener('drop', e => loadFile(e.dataTransfer.files[0]));
     oIn.addEventListener('change', () => { loadFile(oIn.files[0]); oIn.value = ''; });
-    if (ocrState.url) { renderPreview(); setStatus(`<span class="status status-pending">جاهز للاستخراج</span> <span>${esc(ocrState.name)}</span>`); }
+    if (ocrState.url) { renderPreview(); setStatus(`<span class="status status-pending">جاهز للاستخراج</span> <span>${esc(ocrState.name)}</span>`); renderRange(); }
 
     $('#oExtract').addEventListener('click', () => {
       if (!ocrState.file) { toast('ارفع صورة أو ملف PDF أولاً'); return; }
       if (ocrState.busy) return;
+      if (engine() === 'gemini') {
+        if (!Gemini.ready()) { toast('أضف مفتاح Gemini من الإعدادات أولاً', 'error'); location.hash = '#/settings'; return; }
+        const isPdf = /\.pdf$/i.test(ocrState.name);
+        const n = isPdf ? (ocrState.to - ocrState.from + 1) : 1;
+        // موافقة صريحة قبل كل إرسال إلى جهة خارجية
+        modal({
+          title: 'إرسال الصفحات إلى Google Gemini',
+          body: `<p>سيُرسَل <strong>${fmt(n)}</strong> ${n === 1 ? 'صورة' : 'صفحة'} من «${esc(ocrState.name)}» إلى خدمة Google Gemini لقراءتها، باستخدام مفتاحك.</p>
+            <ul class="rules"><li>في المستوى المجاني قد تستخدم Google المحتوى المرسل لتحسين منتجاتها.</li>
+            <li>للمستوى المجاني حد يومي؛ إن تجاوزته تنتظر المنصة ثم تكمل، أو تتوقف وتحفظ ما أُنجز.</li>
+            <li>الناتج مسودة آلية تحتاج مراجعة على الصورة.</li></ul>`,
+          actions: [{ label: 'موافق، ابدأ', cls: 'btn-primary', onClick: () => { runGemini(); } }, { label: 'إلغاء' }]
+        });
+        return;
+      }
       runPageOcr();
+    });
+
+    $('#oStop').addEventListener('click', () => { if (ocrAbort) ocrAbort.abort(); });
+
+    const saveDraft = (k, v) => { const d = Store.get('ocrDraft', { literal: '', revised: '' }); d[k] = v; Store.set('ocrDraft', d); };
+    function busyUi(on) {
+      ocrState.busy = on;
+      if ($('#oExtract')) $('#oExtract').disabled = on;
+      if ($('#oRevise')) $('#oRevise').disabled = on;
+      if ($('#oStop')) $('#oStop').hidden = !on;
+    }
+
+    async function runGemini() {
+      const f = ocrState.file;
+      const isPdf = /\.pdf$/i.test(f.name);
+      const pages = isPdf ? Array.from({ length: ocrState.to - ocrState.from + 1 }, (_, i) => ocrState.from + i) : [null];
+      const multi = pages.length > 1 || (isPdf && ocrState.pages > 1);
+      const t0 = performance.now();
+      ocrAbort = new AbortController();
+      busyUi(true);
+      const say = (txt, p) => { if ($('#oStatus')) $('#oStatus').innerHTML = `<span class="spin" aria-hidden="true"></span> <span>${esc(txt)}</span>${p != null ? ` <strong>${pct(p)}</strong>` : ''}`; };
+      // متابعة بعد توقف سابق لنفس الملف: يُلحق الناتج الجديد بالنص الموجود
+      const prior = ocrState.appendNext ? (Store.get('ocrDraft', { literal: '' }).literal || '').trim() : '';
+      ocrState.appendNext = false;
+      const out = prior ? [prior] : [];
+      let failedAt = null, errMsg = '';
+      setMode('literal');
+      for (let i = 0; i < pages.length; i++) {
+        const pg = pages[i];
+        const label = pg ? `الصفحة ${fmt(pg)} (${fmt(i + 1)} من ${fmt(pages.length)})` : 'الصورة';
+        try {
+          say(`تجهيز ${label}…`, i / pages.length);
+          const img = pg ? await Extractor.pdfPageImage(f, pg) : await imageFileToDataUrl(f);
+          say(`Gemini يقرأ ${label}…`, (i + 0.3) / pages.length);
+          const txt = await Gemini.transcribe(img, {
+            signal: ocrAbort.signal,
+            onWait: (s) => say(`بلغت حد الاستخدام المؤقت — انتظار ${fmt(Math.round(s))} ثانية ثم المتابعة (${label})`, (i + 0.3) / pages.length)
+          });
+          out.push((multi ? `[صفحة ${pg}]\n` : '') + txt);
+          saveDraft('literal', out.join('\n\n'));
+          if ($('#oText') && ocrState.mode === 'literal') { ta.value = out.join('\n\n'); ta.scrollTop = ta.scrollHeight; count(); }
+        } catch (e) {
+          failedAt = pg || 1;
+          errMsg = e.name === 'AbortError' ? 'أُوقف بطلبك' : (e.message || String(e));
+          if (e.name !== 'AbortError') console.error(e);
+          break;
+        }
+      }
+      busyUi(false); ocrAbort = null;
+      if (!$('#oStatus')) return;
+      const dur = fmtDur((performance.now() - t0) / 1000);
+      if (failedAt == null) {
+        $('#oStatus').innerHTML = `<span class="status status-ready">اكتمل في ${dur}</span> <span>— قراءة آلية بـ Gemini، راجعها على الصورة. يمكنك الآن «إضافة إلى مكتبتي».</span>`;
+        toast('اكتملت القراءة — النص في تبويب «نقل حرفي»', 'success');
+      } else {
+        const done = out.length - (prior ? 1 : 0);
+        $('#oStatus').innerHTML = `<span class="status status-failed">توقف عند ${pages[0] ? 'الصفحة ' + fmt(failedAt) : 'الصورة'}: ${esc(errMsg)}</span>${done ? ` <span>— حُفظ ما أُنجز (${fmt(done)} ${done === 1 ? 'صفحة' : 'صفحات'}). للمتابعة اجعل «من صفحة» = ${fmt(failedAt)} ثم استخرج، وسيُضاف الناتج الجديد بعد الموجود.</span>` : ''}`;
+        if (pages[0] && out.length) { ocrState.from = failedAt; renderRange(); ocrState.appendNext = true; }
+      }
+    }
+
+    $('#oRevise').addEventListener('click', async () => {
+      if (ocrState.busy) return;
+      if (!Gemini.ready()) { toast('التنقيح يحتاج مفتاح Gemini — أضفه من الإعدادات', 'error'); return; }
+      const lit = (Store.get('ocrDraft', { literal: '' }).literal || '').trim();
+      if (!lit) { toast('لا يوجد نقل حرفي لتنقيحه بعد'); return; }
+      // نقسم النص حسب علامات الصفحات حتى لا يطول الطلب الواحد
+      const chunks = lit.split(/\n\n(?=\[صفحة \d+\])/);
+      ocrAbort = new AbortController(); busyUi(true);
+      const out = [];
+      try {
+        for (let i = 0; i < chunks.length; i++) {
+          if ($('#oStatus')) $('#oStatus').innerHTML = `<span class="spin" aria-hidden="true"></span> <span>Gemini ينقّح النص (${fmt(i + 1)} من ${fmt(chunks.length)})…</span>`;
+          out.push(await Gemini.revise(chunks[i], { signal: ocrAbort.signal }));
+          saveDraft('revised', out.join('\n\n'));
+          if ($('#oText') && ocrState.mode === 'revised') { ta.value = out.join('\n\n'); count(); }
+        }
+        if ($('#oStatus')) $('#oStatus').innerHTML = `<span class="status status-ready">اكتمل التنقيح</span> <span>— النقل الحرفي محفوظ كما هو في تبويبه.</span>`;
+      } catch (e) {
+        if ($('#oStatus')) $('#oStatus').innerHTML = `<span class="status status-failed">توقف التنقيح: ${esc(e.name === 'AbortError' ? 'أُوقف بطلبك' : (e.message || e))}</span>`;
+      } finally { busyUi(false); ocrAbort = null; }
+    });
+
+    // ربط الناتج بالمكتبة: كتاب جديد أو كتاب موجود، كملف نصي قابل للبحث
+    $('#oToLib').addEventListener('click', () => {
+      const text = ta.value.trim();
+      if (!text) { toast('لا يوجد نص لإضافته'); return; }
+      const base = ocrState.name ? titleFromFile(ocrState.name) : 'مخطوطة';
+      const books = Library.all().slice().sort((a, b) => N(a.title).localeCompare(N(b.title), 'ar'));
+      modal({
+        title: 'إضافة النص إلى مكتبتي',
+        body: `<p class="hint">يُحفظ ${ocrState.mode === 'literal' ? 'النقل الحرفي' : 'النص المنقّح'} كملف نصي في الكتاب، فيصبح قابلاً للبحث في «محرك البحث العلمي».</p>
+          <div class="form-grid">
+            <div class="field full"><label class="field-label" for="olBook">الكتاب</label>
+              <select class="select" id="olBook"><option value="">كتاب جديد</option>${books.map(b => `<option value="${esc(b.id)}">${esc(b.title)} — ${esc(b.author)}</option>`).join('')}</select></div>
+            <div class="field full ol-new"><label class="field-label" for="olTitle">اسم الكتاب *</label><input class="input" id="olTitle" value="${esc(base)}"></div>
+            <div class="field ol-new"><label class="field-label" for="olAuthor">المؤلف</label><input class="input" id="olAuthor" placeholder="اختياري"></div>
+            <div class="field ol-new"><label class="field-label" for="olSubject">الموضوع</label><input class="input" id="olSubject" placeholder="مثال: مخطوطات"></div>
+          </div>`,
+        onOpen: root => {
+          const sel = $('#olBook', root);
+          const m = matchBook(ocrState.name || base, books);
+          if (m) sel.value = m.id;
+          const sync = () => $$('.ol-new', root).forEach(el => el.hidden = !!sel.value);
+          sel.addEventListener('change', sync); sync();
+        },
+        actions: [
+          { label: 'إضافة', cls: 'btn-primary', onClick: root => {
+            let bookId = $('#olBook', root).value;
+            if (!bookId) {
+              const title = $('#olTitle', root).value.trim();
+              if (!title) { toast('اسم الكتاب مطلوب', 'error'); return false; }
+              bookId = Library.addBook({ title, author: $('#olAuthor', root).value.trim() || 'غير محدد', subject: $('#olSubject', root).value.trim() }).id;
+            }
+            const kind = ocrState.mode === 'literal' ? 'نقل حرفي' : 'نص منقح';
+            const fname = `${kind} - ${base}${engine() === 'gemini' ? ' (Gemini)' : ''}.txt`;
+            const file = new File([text], fname, { type: 'text/plain' });
+            location.hash = '#/book/' + encodeURIComponent(bookId);
+            setTimeout(() => handleFiles(bookId, [file]), 0);
+          } },
+          { label: 'إلغاء' }
+        ]
+      });
     });
 
     async function runPageOcr() {
@@ -1573,7 +1777,7 @@
           <div class="notice notice-green">${icon('lock')}<div><strong>مبدأ الخصوصية:</strong> ملفاتك الخاصة تبقى على جهازك وتُعالج داخل المتصفح. أي رفع سحابي مستقبلي (للبحث الدلالي أو OCR أو التحليل) لن يتم إلا بموافقتك الصريحة، وسيُطلب الإذن عند كل عملية.</div></div>
           <div class="switch-row"><div><h4>حفظ سجل البحث على هذا الجهاز</h4><p>يعرض عمليات البحث الأخيرة لتسهيل الرجوع إليها. لا يُرسل إلى أي جهة.</p></div>
             <label class="switch"><input type="checkbox" id="swHistory" ${settings.saveHistory ? 'checked' : ''} aria-label="حفظ سجل البحث"><span></span></label></div>
-          <div class="switch-row"><div><h4>السماح برفع الملفات إلى السحابة</h4><p>غير متاح في النموذج الأولي. عند تفعيله مستقبلاً ستظهر نافذة موافقة قبل كل رفع، مع توضيح الجهة المستقبلة والغرض.</p></div>
+          <div class="switch-row"><div><h4>السماح برفع الملفات إلى السحابة</h4><p>لا يُرفع أي ملف تلقائياً. الاستثناء الوحيد: قراءة المخطوطات عبر Gemini (إن فعّلته بمفتاحك أدناه)، وتظهر قبلها نافذة موافقة في كل مرة توضّح الجهة المستقبلة والغرض.</p></div>
             <label class="switch"><input type="checkbox" disabled aria-label="السماح بالرفع السحابي (غير متاح)"><span></span></label></div>
           <div class="switch-row"><div><h4>إرسال بيانات استخدام مجهولة</h4><p>معطّل دائماً في النموذج الأولي — لا توجد أي أدوات تتبع.</p></div>
             <label class="switch"><input type="checkbox" disabled aria-label="بيانات الاستخدام (معطل)"><span></span></label></div>
@@ -1596,6 +1800,26 @@
             <input type="file" id="impIn" accept=".json,application/json" hidden>
           </div>
           <p class="hint" id="xferStatus">يشمل: الكتب التي أضفتها، وسجلات الملفات، ونصوصها. ملفات PDF الأصلية لا تُضمَّن — احتفظ بها لديك. عند الاستيراد لا يُستبدل ملف موجود إلا إذا كانت النسخة المستوردة أكمل منه.</p>
+        </div>
+
+        <div class="card span-2" id="gemCard">
+          <h3 class="card-title">${icon('pen')} قراءة المخطوطات بالذكاء الاصطناعي (Google Gemini) <span class="chip ${Gemini.ready() ? 'chip-green' : 'chip-gold'}" id="gemChip">${Gemini.ready() ? 'مفعّل' : 'غير مفعّل'}</span></h3>
+          <p class="muted small">يقرأ المخطوطات والخط اليدوي العربي في قسم «تحويل الكتابة اليدوية». يحتاج <strong>مفتاح API مجاني</strong> من Google:</p>
+          <ol class="rules small">
+            <li>افتح <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> وسجّل الدخول بحساب Google.</li>
+            <li>اضغط «Create API key» وانسخ المفتاح.</li>
+            <li>ألصقه هنا واضغط «حفظ واختبار».</li>
+          </ol>
+          <div class="gem-row">
+            <input class="input" id="gemKey" type="password" autocomplete="off" spellcheck="false" placeholder="ألصق مفتاح Gemini API هنا" value="${esc(Gemini.getKey())}" aria-label="مفتاح Gemini API" dir="ltr">
+            <button class="btn btn-primary" id="gemSave">حفظ واختبار</button>
+            <button class="btn btn-ghost" id="gemDel" ${Gemini.ready() ? '' : 'hidden'}>حذف المفتاح</button>
+          </div>
+          <div class="field gem-model" ${Gemini.ready() ? '' : 'hidden'}><label class="field-label" for="gemModel">النموذج</label>
+            <select class="select" id="gemModel" dir="ltr">${(Gemini.cachedModels().length ? Gemini.cachedModels() : [Gemini.getModel()]).map(m => `<option ${m === Gemini.getModel() ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+            <span class="small muted">اختير الأنسب تلقائياً؛ النماذج الأحدث من فئة Flash مناسبة ومجانية ضمن حدود يومية.</span></div>
+          <p class="hint" id="gemStatus"></p>
+          <div class="notice notice-warn">${icon('info')}<div><strong>قبل الاستخدام:</strong> المفتاح يُحفظ في هذا المتصفح فقط ولا يُضمَّن في «تصدير المكتبة». الصور تُرسل مباشرة من جهازك إلى Google، وفي <strong>المستوى المجاني قد تستخدم Google المحتوى لتحسين منتجاتها</strong>. للمستوى المجاني حدود يومية لعدد الطلبات. لا تشارك مفتاحك مع أحد.</div></div>
         </div>
 
         <div class="card span-2">
@@ -1674,6 +1898,31 @@
         console.error(err); xs(`<span class="status status-failed">تعذّر الاستيراد: ${esc(err.message || err)}</span>`);
       }
     });
+    // Gemini: حفظ المفتاح واختباره، واختيار النموذج
+    const gs = html => { const el = $('#gemStatus'); if (el) el.innerHTML = html; };
+    $('#gemSave').addEventListener('click', async () => {
+      const key = $('#gemKey').value.trim();
+      if (!key) { toast('ألصق المفتاح أولاً', 'error'); return; }
+      $('#gemSave').disabled = true;
+      gs(`<span class="spin" aria-hidden="true"></span> اختبار المفتاح مع Google…`);
+      try {
+        const r = await Gemini.connect(key);
+        gs(`<span class="status status-ready">المفتاح يعمل</span> ${fmt(r.models.length)} نموذج متاح — المختار: <bdi>${esc(r.model)}</bdi>`);
+        $('#gemModel').innerHTML = r.models.map(m => `<option ${m === r.model ? 'selected' : ''}>${esc(m)}</option>`).join('');
+        $('.gem-model').hidden = false; $('#gemDel').hidden = false;
+        $('#gemChip').textContent = 'مفعّل'; $('#gemChip').className = 'chip chip-green';
+        toast('تم تفعيل Gemini', 'success');
+      } catch (e) {
+        gs(`<span class="status status-failed">${esc(e.message || e)}</span>`);
+      } finally { $('#gemSave').disabled = false; }
+    });
+    $('#gemModel').addEventListener('change', e => { Gemini.setModel(e.target.value); toast('تم اختيار النموذج ' + e.target.value, 'success'); });
+    $('#gemDel').addEventListener('click', () => {
+      Gemini.setKey(''); $('#gemKey').value = ''; $('.gem-model').hidden = true; $('#gemDel').hidden = true;
+      $('#gemChip').textContent = 'غير مفعّل'; $('#gemChip').className = 'chip chip-gold';
+      gs('حُذف المفتاح من هذا المتصفح.');
+    });
+
     $('#clrAll').addEventListener('click', () => modal({
       title: 'مسح جميع البيانات المحلية',
       body: '<p>سيُحذف من هذا المتصفح: الإعدادات، وسجل البحث، والملفات المضافة ونصوصها، والكتب التي أضفتها، ونصوص المقارنة، ومسودات النص المستخرج. <strong>لا يمكن التراجع عن ذلك.</strong> الملفات الأصلية على جهازك لن تتأثر.</p>',

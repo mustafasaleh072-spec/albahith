@@ -666,6 +666,16 @@ p { margin: 0; }
 /* ---------------- OCR ---------------- */
 .ocr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
 .ocr-grid .card + .card { margin-top: 0; }
+.ocr-engine { display: grid; gap: 10px; margin-bottom: 18px; }
+.ocr-engine .notice { margin: 0; }
+.ocr-range { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 12px; }
+.ocr-range label { display: inline-flex; align-items: center; gap: 6px; font-size: .9rem; }
+.ocr-range .input { width: 84px; padding-top: 6px; padding-bottom: 6px; }
+.gem-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 8px; }
+.gem-row .input { flex: 1; min-width: 220px; font-family: monospace; }
+.gem-model { margin: 8px 0; display: grid; gap: 6px; max-width: 460px; }
+.gem-model[hidden], [hidden].field { display: none; }
+#gemCard .notice { margin-top: 12px; }
 .preview {
   margin-top: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2);
   min-height: 340px; display: grid; place-items: center; overflow: hidden;
