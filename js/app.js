@@ -1541,7 +1541,7 @@
         // موافقة صريحة قبل كل إرسال إلى جهة خارجية
         modal({
           title: 'إرسال الصفحات إلى Google Gemini',
-          body: `<p>سيُرسَل <strong>${fmt(n)}</strong> ${n === 1 ? 'صورة' : 'صفحة'} من «${esc(ocrState.name)}» إلى خدمة Google Gemini لقراءتها، باستخدام مفتاحك.</p>
+          body: `<p>سيُرسَل <strong>${fmt(n)}</strong> ${n === 1 ? 'صورة' : (n <= 10 ? 'صفحات' : 'صفحة')} من «${esc(ocrState.name)}» إلى خدمة Google Gemini لقراءتها، باستخدام مفتاحك.</p>
             <ul class="rules"><li>في المستوى المجاني قد تستخدم Google المحتوى المرسل لتحسين منتجاتها.</li>
             <li>للمستوى المجاني حد يومي؛ إن تجاوزته تنتظر المنصة ثم تكمل، أو تتوقف وتحفظ ما أُنجز.</li>
             <li>الناتج مسودة آلية تحتاج مراجعة على الصورة.</li></ul>`,
@@ -1586,7 +1586,8 @@
           say(`Gemini يقرأ ${label}…`, (i + 0.3) / pages.length);
           const txt = await Gemini.transcribe(img, {
             signal: ocrAbort.signal,
-            onWait: (s) => say(`بلغت حد الاستخدام المؤقت — انتظار ${fmt(Math.round(s))} ثانية ثم المتابعة (${label})`, (i + 0.3) / pages.length)
+            onWait: (s) => say(`Gemini مزدحم أو بلغت الحد المؤقت — انتظار ${fmt(Math.round(s))} ثانية ثم المتابعة (${label})`, (i + 0.3) / pages.length),
+            onModel: (m) => say(m ? `المتابعة بنموذج بديل (${m}) لـ ${label}…` : `النموذج مزدحم لدى Google — البحث عن نموذج Gemini متاح الآن…`, (i + 0.3) / pages.length)
           });
           out.push((multi ? `[صفحة ${pg}]\n` : '') + txt);
           saveDraft('literal', out.join('\n\n'));

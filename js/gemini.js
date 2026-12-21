@@ -129,20 +129,88 @@ window.Gemini = (function () {
     return t.replace(/^```[a-z]*\n?|```$/g, '').trim();
   }
 
-  async function generate(parts, { signal, onWait } = {}) {
-    const body = { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0 } };
-    for (let attempt = 0; ; attempt++) {
+  // إعدادات التوليد حسب جيل النموذج:
+  // Gemini 3 فأحدث: درجة الحرارة الافتراضية (خفضها إلى 0 يسبب دوراناً لا ينتهي في هذه النماذج)،
+  // تفكير منخفض لسرعة النسخ، ودقة صورة عالية لقراءة الخط اليدوي.
+  function configFor(model, minimal) {
+    const cfg = { maxOutputTokens: 8192 };
+    if (minimal) return cfg;
+    if (versionOf(model) >= 3) { cfg.thinkingConfig = { thinkingLevel: 'low' }; cfg.mediaResolution = 'MEDIA_RESOLUTION_HIGH'; }
+    else cfg.temperature = 0;
+    return cfg;
+  }
+
+  const REQUEST_TIMEOUT = 180000; // ٣ دقائق للصفحة الواحدة كحد أقصى
+
+  async function callTimed(model, body, signal, ms = REQUEST_TIMEOUT) {
+    const ctl = new AbortController();
+    const onAbort = () => ctl.abort();
+    if (signal) { if (signal.aborted) ctl.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, ms);
+    try {
+      return await call(`/models/${encodeURIComponent(model)}:generateContent`, { method: 'POST', body, signal: ctl.signal });
+    } catch (e) {
+      if (timedOut && !(signal && signal.aborted)) { const err = new Error('تأخر Gemini كثيراً في الرد على هذه الصفحة.'); err.status = 504; throw err; }
+      throw e;
+    } finally { clearTimeout(timer); if (signal) signal.removeEventListener('abort', onAbort); }
+  }
+
+  /* عند ازدحام النموذج المختار: فحص سريع متوازٍ لبقية النماذج (طلب نصي قصير لكل منها)
+     واختيار أعلاها ترتيباً مما استجاب فعلاً. */
+  async function workingModels(signal, exclude) {
+    const cands = cachedModels().filter(m => !exclude.has(m) && !/(pro|customtools|nano|omni|banana)/i.test(m));
+    const ok = new Set();
+    await Promise.all(cands.map(async m => {
       try {
-        return textOf(await call(`/models/${encodeURIComponent(getModel())}:generateContent`, { method: 'POST', body, signal }));
-      } catch (e) {
-        const retriable = e.status === 429 || e.status === 500 || e.status === 503;
-        if (!retriable || attempt >= 3) throw e;
-        const s = e.status === 429 ? retryDelay(e) : 8 * (attempt + 1);
-        if (onWait) onWait(s, attempt + 1);
-        await sleep(s * 1000);
-        if (signal && signal.aborted) throw new DOMException('aborted', 'AbortError');
+        await callTimed(m, { contents: [{ role: 'user', parts: [{ text: 'اكتب: نعم' }] }], generationConfig: configFor(m, versionOf(m) < 3) }, signal, 25000);
+        ok.add(m);
+      } catch (e) { if (e.name === 'AbortError' && signal && signal.aborted) throw e; }
+    }));
+    return cands.filter(m => ok.has(m));
+  }
+
+  async function generate(parts, { signal, onWait, onModel } = {}) {
+    let model = getModel();
+    const tried = new Set();
+    let queue = null; // النماذج المتاحة بعد الفحص، تُجرَّب واحداً بعد الآخر
+    let lastErr = null;
+    for (;;) {
+      const isFallback = queue !== null;
+      let minimal = false, moveOn = false;
+      for (let attempt = 0; !moveOn; attempt++) {
+        const body = { contents: [{ role: 'user', parts }], generationConfig: configFor(model, minimal) };
+        try {
+          const data = await callTimed(model, body, signal);
+          const c = data && data.candidates && data.candidates[0];
+          let t = textOf(data);
+          if (c && c.finishReason === 'MAX_TOKENS') t += '\n[...انقطع النقل هنا لطول الصفحة]';
+          return t;
+        } catch (e) {
+          if (e.name === 'AbortError') throw e;
+          lastErr = e;
+          const msg = (e.data && e.data.error && e.data.error.message) || '';
+          // إعداد غير مدعوم في هذا النموذج: أعد المحاولة بالإعدادات الدنيا
+          if (e.status === 400 && !minimal && /(thinking|media_?resolution|mediaResolution|Unknown name|Invalid JSON)/i.test(msg)) { minimal = true; continue; }
+          const overloaded = e.status === 503 || e.status === 500;
+          // مزدحم بعد محاولتين، أو غير متاح، أو بطيء جداً، أو بلا حصة مجانية: انتقل إلى نموذج آخر
+          if ((overloaded && (attempt >= 1 || isFallback)) || e.status === 404 || e.status === 504 || (e.status === 429 && /limit: 0\b/.test(msg))) { moveOn = true; break; }
+          if (!(e.status === 429 || overloaded) || attempt >= 3) throw e;
+          const s = e.status === 429 ? retryDelay(e) : 6;
+          if (onWait) onWait(s, attempt + 1);
+          await sleep(s * 1000);
+          if (signal && signal.aborted) throw new DOMException('aborted', 'AbortError');
+        }
       }
+      tried.add(model);
+      if (queue === null) { if (onModel) onModel(null); queue = await workingModels(signal, tried); }
+      const next = queue.shift();
+      if (!next) break;
+      model = next;
+      setModel(next); // تذكّر النموذج الذي يستجيب لتذهب الصفحات التالية إليه مباشرة
+      if (onModel) onModel(next);
     }
+    throw lastErr || new Error('لم يستجب أي نموذج من Gemini.');
   }
 
   /* قراءة صورة واحدة (dataURL أو Blob) نقلاً حرفياً */
