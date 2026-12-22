@@ -1838,10 +1838,11 @@
             <li>اضغط «Create API key» وانسخ المفتاح.</li>
             <li>ألصقه هنا واضغط «حفظ واختبار».</li>
           </ol>
+          ${Gemini.usingBuiltIn() ? `<div class="notice notice-green" id="gemBuiltIn">${icon('info')}<div><strong>مفعّل جاهزاً في هذه النسخة</strong> — جُهّزت لك بمفتاح مضمّن، فلا تحتاج أي إعداد: افتح «تحويل الكتابة اليدوية» وارفع المخطوطة مباشرة. (إن أردت استخدام مفتاحك الخاص لاحقاً فألصقه في الخانة أدناه.)</div></div>` : ''}
           <div class="gem-row">
-            <input class="input" id="gemKey" type="password" autocomplete="off" spellcheck="false" placeholder="ألصق مفتاح Gemini API هنا" value="${esc(Gemini.getKey())}" aria-label="مفتاح Gemini API" dir="ltr">
+            <input class="input" id="gemKey" type="password" autocomplete="off" spellcheck="false" placeholder="${Gemini.usingBuiltIn() ? 'اختياري: مفتاحك الخاص' : 'ألصق مفتاح Gemini API هنا'}" value="${esc(Gemini.ownKey())}" aria-label="مفتاح Gemini API" dir="ltr">
             <button class="btn btn-primary" id="gemSave">حفظ واختبار</button>
-            <button class="btn btn-ghost" id="gemDel" ${Gemini.ready() ? '' : 'hidden'}>حذف المفتاح</button>
+            <button class="btn btn-ghost" id="gemDel" ${Gemini.ownKey() ? '' : 'hidden'}>حذف المفتاح</button>
           </div>
           <div class="field gem-model" ${Gemini.ready() ? '' : 'hidden'}><label class="field-label" for="gemModel">النموذج</label>
             <select class="select" id="gemModel" dir="ltr">${(Gemini.cachedModels().length ? Gemini.cachedModels() : [Gemini.getModel()]).map(m => `<option ${m === Gemini.getModel() ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
@@ -1946,7 +1947,9 @@
     });
     $('#gemModel').addEventListener('change', e => { Gemini.setModel(e.target.value); toast('تم اختيار النموذج ' + e.target.value, 'success'); });
     $('#gemDel').addEventListener('click', () => {
-      Gemini.setKey(''); $('#gemKey').value = ''; $('.gem-model').hidden = true; $('#gemDel').hidden = true;
+      Gemini.setKey(''); $('#gemKey').value = ''; $('#gemDel').hidden = true;
+      if (Gemini.usingBuiltIn()) { gs('حُذف مفتاحك الخاص — تعود المنصة إلى المفتاح المضمّن في هذه النسخة.'); return; }
+      $('.gem-model').hidden = true;
       $('#gemChip').textContent = 'غير مفعّل'; $('#gemChip').className = 'chip chip-gold';
       gs('حُذف المفتاح من هذا المتصفح.');
     });

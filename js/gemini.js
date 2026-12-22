@@ -10,9 +10,14 @@ window.Gemini = (function () {
   const FALLBACK_MODEL = 'gemini-3.8-flash';
   const KEY = 'geminiKey', MODEL = 'geminiModel', MODELS = 'geminiModels';
 
-  const getKey = () => Store.get(KEY, '');
+  // مفتاح مضمّن اختياري (js/config.js) لنسخة تُجهَّز لشخص آخر؛ مفتاح المستخدم نفسه له الأولوية دائماً
+  const CFG = () => window.BAHITH_CONFIG || {};
+  const builtInKey = () => String(CFG().geminiKey || '').trim();
+  const ownKey = () => Store.get(KEY, '');
+  const getKey = () => ownKey() || builtInKey();
+  const usingBuiltIn = () => !ownKey() && !!builtInKey();
   const setKey = k => Store.set(KEY, (k || '').trim());
-  const getModel = () => Store.get(MODEL, '') || FALLBACK_MODEL;
+  const getModel = () => Store.get(MODEL, '') || String(CFG().geminiModel || '').trim() || FALLBACK_MODEL;
   const setModel = m => Store.set(MODEL, m || '');
   const cachedModels = () => Store.get(MODELS, []);
   const ready = () => !!getKey();
@@ -164,6 +169,7 @@ window.Gemini = (function () {
   /* عند ازدحام النموذج المختار: فحص سريع متوازٍ لبقية النماذج (طلب نصي قصير لكل منها)
      واختيار أعلاها ترتيباً مما استجاب فعلاً. */
   async function workingModels(signal, exclude) {
+    if (!cachedModels().length) { try { await listModels(); } catch (_) { /* نكمل بما لدينا */ } }
     const cands = cachedModels().filter(m => !exclude.has(m) && !/(pro|customtools|nano|omni|banana)/i.test(m));
     const ok = new Set();
     await Promise.all(cands.map(async m => {
@@ -237,5 +243,5 @@ window.Gemini = (function () {
     return generate([{ text: PROMPT_REVISED + text }], opts);
   }
 
-  return { getKey, setKey, getModel, setModel, cachedModels, ready, listModels, connect, transcribe, revise, FALLBACK_MODEL };
+  return { getKey, ownKey, usingBuiltIn, setKey, getModel, setModel, cachedModels, ready, listModels, connect, transcribe, revise, FALLBACK_MODEL };
 })();
