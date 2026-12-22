@@ -380,21 +380,63 @@ window.Extractor = (function () {
     const n = pdf.numPages; pdf.destroy(); return n;
   }
   /* صورة صفحة واحدة بدقة عالية (لإرسالها إلى قارئ المخطوطات) */
-  async function pdfPageImage(file, pageNo, maxSide = 2400, quality = 0.9) {
+  async function pdfPageCanvas(file, pageNo, maxSide = 2400) {
     await ensurePdf();
     const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
     try {
       const page = await pdf.getPage(pageNo);
       const v1 = page.getViewport({ scale: 1 });
-      const vp = page.getViewport({ scale: Math.min(4, maxSide / Math.max(v1.width, v1.height)) });
+      const vp = page.getViewport({ scale: Math.min(6, maxSide / Math.max(v1.width, v1.height)) });
       const c = document.createElement('canvas');
       c.width = Math.round(vp.width); c.height = Math.round(vp.height);
       const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
       await page.render({ canvasContext: g, viewport: vp }).promise;
-      const url = trimWhite(c).toDataURL('image/jpeg', quality);
-      c.width = 0;
-      return url;
+      const t = trimWhite(c);
+      if (t !== c) c.width = 0;
+      return t;
     } finally { pdf.destroy(); }
+  }
+  async function pdfPageImage(file, pageNo, maxSide = 2400, quality = 0.9) {
+    const c = await pdfPageCanvas(file, pageNo, maxSide);
+    const url = c.toDataURL('image/jpeg', quality); c.width = 0; return url;
+  }
+
+  /* هل الصورة صفحتان متقابلتان؟ (أعرض من طولها بوضوح) */
+  const looksLikeSpread = c => c.width > c.height * 1.15;
+
+  /* تقسيم صورة صفحتين متقابلتين عند خط الكعب: يبحث في الثلث الأوسط عن العمود الأقل حبراً.
+     يعيد [اليمنى، اليسرى] — العربية تُقرأ من اليمين — كصور JPEG، كل نصف بحجمه الكامل. */
+  function splitSpread(c, quality = 0.9) {
+    const w = c.width, h = c.height;
+    const sw = 400, sh = Math.max(1, Math.round(h * sw / w));
+    const s = document.createElement('canvas'); s.width = sw; s.height = sh;
+    const sg = s.getContext('2d'); sg.drawImage(c, 0, 0, sw, sh);
+    const d = sg.getImageData(0, 0, sw, sh).data;
+    // نسبة البكسلات الداكنة في كل عمود (نتجاهل ٨٪ من الأعلى والأسفل: حواف التصوير)
+    const y0 = Math.floor(sh * 0.08), y1 = Math.ceil(sh * 0.92);
+    const ink = new Float32Array(sw);
+    for (let x = 0; x < sw; x++) {
+      let n = 0;
+      for (let y = y0; y < y1; y++) { const i = (y * sw + x) * 4; if (d[i] + d[i + 1] + d[i + 2] < 360) n++; }
+      ink[x] = n / Math.max(1, y1 - y0);
+    }
+    const a = Math.floor(sw * 0.35), b = Math.ceil(sw * 0.65), r = 4;
+    let best = Math.round(sw / 2), bestV = Infinity;
+    for (let x = a; x <= b; x++) {
+      let v = 0; for (let k = -r; k <= r; k++) v += ink[Math.max(0, Math.min(sw - 1, x + k))];
+      v += Math.abs(x - sw / 2) / sw * 0.4;   // تفضيل بسيط للمنتصف عند التساوي
+      if (v < bestV) { bestV = v; best = x; }
+    }
+    const cut = Math.round(best * w / sw), pad = Math.round(w * 0.01);
+    const crop = (x, cw) => {
+      const o = document.createElement('canvas'); o.width = cw; o.height = h;
+      o.getContext('2d').drawImage(c, x, 0, cw, h, 0, 0, cw, h);
+      const t = trimWhite(o); const url = t.toDataURL('image/jpeg', quality); o.width = 0; if (t !== o) t.width = 0; return url;
+    };
+    const right = crop(Math.max(0, cut - pad), w - Math.max(0, cut - pad));
+    const left = crop(0, Math.min(w, cut + pad));
+    s.width = 0;
+    return [right, left];
   }
   // قص الهوامش البيضاء الكبيرة (صفحات المخطوطات المصوّرة كثيراً ما تشغل جزءاً من الصفحة فقط)
   function trimWhite(c) {
@@ -434,6 +476,6 @@ window.Extractor = (function () {
   }
   const getFile = fileId => fileRefs.get(fileId) || null;
 
-  return { enqueue, attach, hasFile, startOcr, pause, ocrImage, pdfPagesToCanvases, pdfPageCount, pdfPageImage, renderCover, getFile, on,
+  return { enqueue, attach, hasFile, startOcr, pause, ocrImage, pdfPagesToCanvases, pdfPageCount, pdfPageImage, pdfPageCanvas, looksLikeSpread, splitSpread, renderCover, getFile, on,
            isBusy: () => running || queue.length > 0, OCR_WORKERS };
 })();

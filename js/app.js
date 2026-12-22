@@ -1363,15 +1363,30 @@
   let ocrAbort = null;
 
   // صورة (JPG/PNG) مصغّرة إلى حد أقصى قبل إرسالها
-  async function imageFileToDataUrl(file, maxSide = 2400) {
+  async function imageFileToCanvas(file, maxSide = 2400) {
     const url = URL.createObjectURL(file);
     try {
       const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('تعذّر فتح الصورة')); i.src = url; });
       const s = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
       const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
       const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
-      const out = c.toDataURL('image/jpeg', 0.9); c.width = 0; return out;
+      return c;
     } finally { URL.revokeObjectURL(url); }
+  }
+  // صور الصفحة الجاهزة للإرسال: الصورة كاملة، أو [اليمنى، اليسرى] إن كانت صفحتين متقابلتين والتقسيم مفعّل
+  async function ocrPageImages(file, pageNo, split) {
+    const side = split ? 3600 : 2400;   // عند التقسيم نرسم بدقة أعلى حتى يبقى كل نصف واضحاً
+    const c = pageNo ? await Extractor.pdfPageCanvas(file, pageNo, side) : await imageFileToCanvas(file, side);
+    try {
+      if (split && Extractor.looksLikeSpread(c)) return { halves: true, images: Extractor.splitSpread(c) };
+      let out = c;
+      if (split) {   // صفحة مفردة: نعيدها إلى الحجم المعتاد
+        const s = Math.min(1, 2400 / Math.max(c.width, c.height));
+        if (s < 1) { out = document.createElement('canvas'); out.width = Math.round(c.width * s); out.height = Math.round(c.height * s); out.getContext('2d').drawImage(c, 0, 0, out.width, out.height); }
+      }
+      const url = out.toDataURL('image/jpeg', 0.9); if (out !== c) out.width = 0;
+      return { halves: false, images: [url] };
+    } finally { c.width = 0; }
   }
 
   Views.ocr = () => {
@@ -1385,6 +1400,8 @@
           <label><input type="radio" name="oEng" value="local" ${engine() === 'local' ? 'checked' : ''}><span>محلي — للنص المطبوع</span></label>
         </div>
         <div id="oEngNote"></div>
+        <label class="fold-all" id="oSplitWrap"><input type="checkbox" id="oSplit" ${Store.get('ocrSplit', true) ? 'checked' : ''}>
+          تقسيم الصورة التي فيها صفحتان متقابلتان وقراءة كل صفحة وحدها (اليمنى ثم اليسرى) — أدق، ويستهلك طلبين لكل صورة</label>
       </div>
       <div class="ocr-grid">
         <div class="card">
@@ -1456,8 +1473,10 @@
         host.innerHTML = `<div class="notice notice-warn">${icon('info')}<div><strong>المحرك المحلي (Tesseract)</strong> يعمل على جهازك مجاناً ولا يُرفع الملف إلى أي جهة. دقته جيدة مع <strong>النص العربي المطبوع</strong>، لكنه <strong>لا يقرأ الخط اليدوي والمخطوطات</strong> — استخدم Gemini لها.</div></div>`;
       }
     }
-    $$('input[name="oEng"]', view).forEach(r => r.addEventListener('change', () => { Store.set('ocrEngine', r.value); renderEngineNote(); renderRange(); }));
-    renderEngineNote();
+    const syncSplit = () => { $('#oSplitWrap').hidden = engine() !== 'gemini'; };
+    $$('input[name="oEng"]', view).forEach(r => r.addEventListener('change', () => { Store.set('ocrEngine', r.value); renderEngineNote(); renderRange(); syncSplit(); }));
+    $('#oSplit').addEventListener('change', e => Store.set('ocrSplit', e.target.checked));
+    renderEngineNote(); syncSplit();
 
     function renderRange() {
       const box = $('#oRange'); if (!box) return;
@@ -1567,6 +1586,7 @@
       const isPdf = /\.pdf$/i.test(f.name);
       const pages = isPdf ? Array.from({ length: ocrState.to - ocrState.from + 1 }, (_, i) => ocrState.from + i) : [null];
       const multi = pages.length > 1 || (isPdf && ocrState.pages > 1);
+      const split = Store.get('ocrSplit', true);
       const t0 = performance.now();
       ocrAbort = new AbortController();
       busyUi(true);
@@ -1582,14 +1602,21 @@
         const label = pg ? `الصفحة ${fmt(pg)} (${fmt(i + 1)} من ${fmt(pages.length)})` : 'الصورة';
         try {
           say(`تجهيز ${label}…`, i / pages.length);
-          const img = pg ? await Extractor.pdfPageImage(f, pg) : await imageFileToDataUrl(f);
-          say(`Gemini يقرأ ${label}…`, (i + 0.3) / pages.length);
-          const txt = await Gemini.transcribe(img, {
-            signal: ocrAbort.signal,
-            onWait: (s) => say(`Gemini مزدحم أو بلغت الحد المؤقت — انتظار ${fmt(Math.round(s))} ثانية ثم المتابعة (${label})`, (i + 0.3) / pages.length),
-            onModel: (m) => say(m ? `المتابعة بنموذج بديل (${m}) لـ ${label}…` : `النموذج مزدحم لدى Google — البحث عن نموذج Gemini متاح الآن…`, (i + 0.3) / pages.length)
-          });
-          out.push((multi ? `[صفحة ${pg}]\n` : '') + txt);
+          const { halves, images } = await ocrPageImages(f, pg, split);
+          const parts = [];
+          for (let h = 0; h < images.length; h++) {
+            const side = h === 0 ? 'الصفحة اليمنى' : 'الصفحة اليسرى';
+            const sub = halves ? `${label} — ${side}` : label;
+            const p = (i + (h + 0.3) / images.length) / pages.length;
+            say(`Gemini يقرأ ${sub}…`, p);
+            const txt = await Gemini.transcribe(images[h], {
+              signal: ocrAbort.signal, single: halves,
+              onWait: (s) => say(`Gemini مزدحم أو بلغت الحد المؤقت — انتظار ${fmt(Math.round(s))} ثانية ثم المتابعة (${sub})`, p),
+              onModel: (m) => say(m ? `المتابعة بنموذج بديل (${m}) لـ ${sub}…` : `النموذج مزدحم لدى Google — البحث عن نموذج Gemini متاح الآن…`, p)
+            });
+            parts.push(halves ? `[${side}]\n${txt.trim()}` : txt);
+          }
+          out.push((multi ? `[صفحة ${pg}]\n` : '') + parts.join('\n\n'));
           saveDraft('literal', out.join('\n\n'));
           if ($('#oText') && ocrState.mode === 'literal') { ta.value = out.join('\n\n'); ta.scrollTop = ta.scrollHeight; count(); }
         } catch (e) {

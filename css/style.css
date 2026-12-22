@@ -476,7 +476,7 @@ p { margin: 0; }
 .cover::before, .cover::after { content: ""; position: absolute; left: 14px; right: 14px; height: 1px; background: rgba(215, 185, 127, .45); }
 .cover::before { top: 14px; }
 .cover::after { bottom: 14px; }
-.cover-title { font-family: var(--font-text); font-size: 1.25rem; line-height: 1.55; font-weight: 700; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cover-title { font-family: var(--font-text); font-size: 1.25rem; line-height: 1.55; font-weight: 700; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .cover-author { font-size: .78rem; color: #d7c39b; }
 .cover.has-img { padding: 0; background: var(--surface-2); border-right: 0; overflow: hidden; }
 .cover.has-img::before, .cover.has-img::after { display: none; }
