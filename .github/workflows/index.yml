@@ -1,0 +1,49 @@
+name: Build search index
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Number of books (0 = all)
+        default: '0'
+      branch:
+        description: Target branch
+        default: search-index
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      LIMIT: ${{ inputs.limit }}
+      BRANCH: ${{ inputs.branch }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          df -h / /mnt; free -g
+          sudo mkdir -p /mnt/w && sudo chown $USER /mnt/w
+          cd tools/index-builder && go build -o /tmp/ib . && cd ../..
+          /usr/bin/time -v /tmp/ib vendor/openiti/catalog.js /mnt/w/out /mnt/w/tmp "$LIMIT"
+          du -sh /mnt/w/out/*; find /mnt/w/out -type f | wc -l; find /mnt/w/out -size +50M
+          cp tools/index-builder/README.md /mnt/w/out/
+      - name: Publish
+        run: |
+          case "$BRANCH" in search-index*) ;; *) echo "bad branch"; exit 1;; esac
+          cd /mnt/w/out
+          git init -q -b "$BRANCH"
+          git config user.name albahith
+          git config user.email albahith@users.noreply.github.com
+          git config http.postBuffer 157286400
+          git config core.compression 0
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          force=--force
+          # meta.json goes last so readers never see a half-published index
+          for part in "README.md p" s/{0,1,2,3} s/{4,5,6,7} s/{8,9,a,b} s/{c,d,e,f} b/{0,1,2,3} b/{4,5,6,7} b/{8,9,a,b} b/{c,d,e,f} meta.json; do
+            git add $part 2>/dev/null || true
+            git diff --cached --quiet && continue
+            git commit -q -m "Search index: $part"
+            for t in 1 2 3; do git push -q $force origin "$BRANCH" && break; [ $t = 3 ] && exit 1; sleep 20; done
+            force=
+          done
