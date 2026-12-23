@@ -784,3 +784,12 @@ p { margin: 0; }
 @media print {
   .sidebar, .topbar, #toast-root { display: none !important; }
 }
+
+/* البحث العام والنصي الشامل */
+.ft-title { font-size: 1.1rem; margin: 22px 0 10px; }
+.results-head .ft-title { margin: 0 0 4px; }
+.ft-sort { display: inline-flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--muted); white-space: nowrap; }
+.ft-sort .select { width: auto; padding-top: 6px; padding-bottom: 6px; }
+.ft-more { text-align: center; margin: 16px 0 24px; }
+.results > .results + .results { margin-top: 16px; }
+.ft-authors .chip { cursor: pointer; font: inherit; font-size: .85rem; }

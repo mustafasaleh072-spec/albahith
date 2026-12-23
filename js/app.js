@@ -297,6 +297,7 @@
   const deathTxt = d => d ? 'ت ' + fmt(d) + ' هـ' : '';
 
   const MODES = [
+    { k: 'general', t: 'بحث عام', h: 'يبحث مرة واحدة في أسماء الكتب والمؤلفين ونصوص الكتب كلها.' },
     { k: 'literal', t: 'بحث حرفي', h: 'يطابق العبارة كما هي، مع تجاوز التشكيل واختلاف رسم الهمزات.' },
     { k: 'words', t: 'بحث بالكلمات', h: 'يطابق المقاطع التي تحتوي جميع الكلمات بأي ترتيب.' },
     { k: 'semantic', t: 'بحث دلالي', h: 'يبحث بالمعنى لا باللفظ (يتطلب نموذج تضمين — مستقبلاً).' },
@@ -311,7 +312,7 @@
     return `«${r.text}»\n— ${parts}${r.demo ? '\n[بيانات توضيحية — ليست نصاً حقيقياً]' : ''}${r.ocr ? '\n[نص مستخرج آلياً بالتعرّف الضوئي — يحتاج مراجعة على الأصل]' : ''}${r.openiti ? '\n[المصدر الرقمي: OpenITI — ' + r.openiti.uri + ']' : ''}`;
   }
 
-  function quoteCard(r, i) {
+  function quoteCard(r, i, extra = '') {
     return `<article class="result ${r.demo ? 'is-demo' : ''}">
       ${r.demo ? '<span class="demo-tag">بيانات توضيحية</span>' : ''}
       ${r.ocr ? `<span class="ocr-chip" title="استُخرج هذا النص بالتعرّف الضوئي من صورة الصفحة">${icon('image', 'ic-sm')} نص آلي (OCR) — قد يحتوي أخطاء، راجع صورة الأصل قبل الاقتباس</span>` : ''}
@@ -325,7 +326,7 @@
         <div><dt>الطبعة</dt><dd>${esc(r.edition || 'غير متوفرة')}</dd></div>
       </dl>
       <div class="result-actions">
-        <button class="btn btn-outline btn-sm" data-detail="${i}">${icon('info')} تفاصيل المصدر</button>
+        ${extra}<button class="btn btn-outline btn-sm" data-detail="${i}">${icon('info')} تفاصيل المصدر</button>
         <button class="btn btn-ghost btn-sm" data-cmp="${i}">${icon('compare')} أضف إلى المقارنة</button>
         <button class="btn btn-ghost btn-sm" data-copy="${i}">${icon('copy')} نسخ مع التوثيق</button>
       </div>
@@ -370,7 +371,6 @@
 
   /* بطاقة كتاب من المكتبة السحابية */
   function cloudBookCard(r, i) {
-    const inScope = Cloud.getScope().some(x => x.id === r.cloudBookId);
     return `<article class="result cloud-book">
       <div class="book-result">
         <div class="mini-cover" aria-hidden="true"></div>
@@ -381,7 +381,7 @@
         </div>
       </div>
       <div class="result-actions">
-        <button class="btn btn-outline btn-sm" data-scope="${i}" ${inScope ? 'disabled' : ''}>${icon(inScope ? 'check' : 'search')} ${inScope ? 'ضمن نطاق البحث' : 'أضف إلى نطاق البحث'}</button>
+        <button class="btn btn-outline btn-sm" data-inbook="${esc(r.cloudBookId)}">${icon('search')} ابحث داخل الكتاب</button>
         ${r.localId && Library.files(r.localId).some(f => f.source === 'openiti')
           ? `<a class="btn btn-ghost btn-sm" href="#/book/${encodeURIComponent(r.localId)}">${icon('books')} افتح في مكتبتي</a>`
           : `<button class="btn btn-ghost btn-sm" data-imp="${i}">${icon('download')} استيراد إلى مكتبتي</button>`}
@@ -391,14 +391,8 @@
   }
 
   function bindResultActions(container, list, ctx = {}) {
-    $$('[data-scope]', container).forEach(b => b.addEventListener('click', () => {
-      const r = list[+b.dataset.scope];
-      const res = Cloud.addToScope(Cloud.byId(r.cloudBookId) || { id: r.cloudBookId, title: r.book, author: r.author, date: r.date });
-      if (!res.ok) { toast(res.reason, 'error'); return; }
-      b.disabled = true; b.innerHTML = `${icon('check')} ضمن نطاق البحث`;
-      toast(`أُضيف «${r.book}» إلى نطاق البحث — ابحث الآن بعبارة`, 'success');
-      if (ctx.onScope) ctx.onScope();
-    }));
+    $$('[data-inbook]', container).forEach(b => b.addEventListener('click', () =>
+      openCloud({ mode: ctx.mode === 'words' ? 'words' : 'literal', book: b.dataset.inbook, q: phraseMode(ctx.mode) ? ctx.q : '' })));
     $$('[data-imp]', container).forEach(b => b.addEventListener('click', async () => {
       const r = list[+b.dataset.imp];
       b.disabled = true;
@@ -419,6 +413,130 @@
       const ok = await copyText(citation(list[+b.dataset.copy]));
       toast(ok ? 'تم نسخ النص مع بيانات التوثيق' : 'تعذّر النسخ', ok ? 'success' : 'error');
     }));
+  }
+
+  const phraseMode = m => m === 'literal' || m === 'words' || m === 'general';
+  // فتح المكتبة السحابية على بحث محدد (وإعادة رسمها إن كانت مفتوحة)
+  function openCloud(state) {
+    Object.assign(cloudState, { century: '', subject: '', book: '' }, state);
+    if (location.hash === '#/shamela') { Views.shamela(); window.scrollTo(0, 0); } else location.hash = '#/shamela';
+  }
+
+  /* ---------- البحث النصي في كل كتب المكتبة السحابية ---------- */
+  let ftAbort = null;
+  async function renderFullText(box, { q, mode, filters = {} }) {
+    if (ftAbort) ftAbort.abort();
+    const ctl = ftAbort = new AbortController();
+    const alive = () => !ctl.signal.aborted && box.isConnected;
+    box.innerHTML = `<div class="card"><p class="hint ft-prog"><span class="spin" aria-hidden="true"></span> <span>جارٍ البحث في نصوص الكتب…</span></p></div>`;
+    const say = t => { const el = $('.ft-prog span:last-child', box); if (el && alive()) el.textContent = t; };
+    let res, fell = false;
+    try {
+      const cat = await Cloud.loadCatalog();
+      const cent = d => d ? Math.ceil(d / 100) : 0;
+      const allow = !(filters.century || filters.subject || filters.book) ? null : id => {
+        const b = cat.byId.get(id);
+        return !!b && (!filters.book || id === filters.book) && (!filters.century || cent(b.date) === Number(filters.century)) && (!filters.subject || b.subject === filters.subject);
+      };
+      const opt = { allow, signal: ctl.signal, onProgress: say };
+      res = await FullText.search(q, Object.assign({ mode: mode === 'words' ? 'words' : 'literal' }, opt));
+      if (mode === 'general' && !res.total && !res.missing.length && res.words.length > 1) { res = await FullText.search(q, Object.assign({ mode: 'words' }, opt)); fell = true; }
+    } catch (e) {
+      if (!alive()) return;
+      console.error(e);
+      box.innerHTML = `<div class="notice notice-warn">${icon('info')}<div>${esc(e.message || e)}</div></div>`; return;
+    }
+    if (!alive()) return;
+    const single = !!filters.book;
+    if (!res.total) {
+      const why = res.missing.length ? `لم ترد ${res.missing.length === 1 ? 'الكلمة' : 'الكلمات'} «${res.missing.join('»، «')}» في أي كتاب من الفهرس.`
+        : filters.book || filters.century || filters.subject ? 'لا توجد مواضع ضمن التحديد الحالي. جرّب إزالته.' : mode === 'literal' ? 'لم ترد العبارة بهذا اللفظ. جرّب «كلمات مفتاحية».' : 'لم ترد هذه الكلمات متقاربة في موضع واحد.';
+      box.innerHTML = `<h3 class="ft-title">في نصوص الكتب</h3>` + empty('لا توجد نتائج في النصوص', `${why}${single ? '' : ` بُحث في ${fmt(res.indexed)} كتاب.`}`);
+      return;
+    }
+    const about = res.approx ? 'نحو ' : '';
+    box.innerHTML = `<div class="results-head"><div><h3 class="ft-title">في نصوص الكتب</h3>
+        <strong>${about}${fmt(res.total)}</strong> موضع في ${single ? 'هذا الكتاب' : `<strong>${fmt(res.books.length)}</strong> كتاب <span class="muted small">— بُحث في ${fmt(res.indexed)} كتاب</span>`}</div>
+        ${single ? '' : `<label class="ft-sort">الترتيب <select class="select"><option value="old">الأقدم وفاةً</option><option value="many">الأكثر وروداً</option></select></label>`}</div>
+      ${fell ? `<div class="notice notice-info">${icon('info')}<div>لم ترد العبارة بلفظها المتصل، فعُرضت المواضع التي تتقارب فيها كلماتها.</div></div>` : ''}
+      ${res.partial ? `<div class="notice notice-info">${icon('info')}<div>الكلمة شائعة جداً، فاقتصر البحث على جزء من مواضعها (الكتب الأقدم أولاً). أضف كلمة أخرى للحصول على نتائج كاملة.</div></div>` : ''}
+      ${res.approx ? `<div class="notice notice-info">${icon('info')}<div>في العبارة كلمات شائعة جداً، فالعدد تقريبي، ويُتحقق من اللفظ كاملاً عند عرض كل موضع.</div></div>` : ''}
+      <div class="results"></div><div class="ft-more"></div>`;
+    const list = $('.results', box), more = $('.ft-more', box), sort = $('.ft-sort select', box);
+    let order, at, run = 0, seen;
+    const start = () => {
+      run++; at = 0; seen = new Set(); list.innerHTML = '';
+      order = single ? Array.from(res.books[0].hits, h => ({ b: res.books[0], h })) : res.books.slice();
+      if (!single && sort.value === 'many') order.sort((x, y) => y.hits.length - x.hits.length);
+      next();
+    };
+    // في وضع «كل الكتب»: أول موضع ثابت من كل كتاب؛ وفي وضع «كتاب واحد»: كل المواضع
+    async function pick(x) {
+      if (single) return FullText.quote(res, x.b.i, x.h);
+      for (let k = 0; k < Math.min(x.hits.length, res.approx ? 6 : 1); k++) { const r = await FullText.quote(res, x.i, x.hits[k]); if (r) return r; }
+      return null;
+    }
+    async function next() {
+      const id = run, part = order.slice(at, at + 10); at += part.length;
+      more.innerHTML = `<p class="hint"><span class="spin" aria-hidden="true"></span> جلب نصوص الصفحات…</p>`;
+      const got = await Promise.all(part.map(x => pick(x).catch(e => ({ err: e }))));
+      if (!alive() || id !== run) return;
+      const cards = [], failed = got.filter(g => g && g.err).length;
+      got.forEach((g, k) => {
+        if (!g || g.err || seen.has(g.page)) return; seen.add(g.page);
+        const hb = single ? part[k].b : part[k], b = Cloud.byId(hb.id) || { title: hb.id, author: '', date: 0, subject: '' };
+        cards.push({ kind: 'quote', demo: false, source: 'shamela', cloudBookId: hb.id, count: hb.hits.length,
+          openiti: { uri: g.uri, source: OpenITI.sourceLabel(g.vid), edition: g.edition, shamelaUrl: OpenITI.shamelaLink(g.vid) },
+          text: g.text, html: g.html, book: b.title, author: b.author + (b.date ? ` (ت ${fmt(b.date)} هـ)` : ''), subject: b.subject,
+          location: g.location, edition: g.edition || null, id: 'f-' + g.page });
+      });
+      const wrap = document.createElement('div'); wrap.className = 'results';
+      wrap.innerHTML = cards.map((r, i) => quoteCard(r, i, single ? '' : r.count > 1
+        ? `<button class="btn btn-outline btn-sm" data-inbook="${esc(r.cloudBookId)}">${icon('search')} كل مواضع هذا الكتاب (${fmt(r.count)})</button>` : '')).join('');
+      list.appendChild(wrap);
+      bindResultActions(wrap, cards, { q, mode: res.mode });
+      more.innerHTML = (failed ? `<p class="hint">تعذّر جلب نص ${fmt(failed)} من المواضع.</p>` : '') +
+        (at < order.length ? `<button class="btn btn-outline">عرض المزيد (بقي ${fmt(order.length - at)} ${single ? 'موضعاً' : 'كتاباً'})</button>` : '');
+      const btn = $('button', more); if (btn) btn.addEventListener('click', next);
+      if (!cards.length && at < order.length && !failed) next();
+    }
+    if (sort) sort.addEventListener('change', start);
+    start();
+  }
+
+  /* بحث عام: الكتب + المؤلفون + النصوص، ومعها المكتبة الخاصة عند اختيارها */
+  async function renderPhrase(out, { q, mode, source, filters = {} }) {
+    const cloud = source !== 'private', mine = source !== 'shamela', gen = mode === 'general';
+    out.innerHTML = `<div data-part="titles"></div><div data-part="mine"></div><div data-part="text"></div>`;
+    const part = k => $(`[data-part="${k}"]`, out);
+    const text = part('text'), titles = part('titles'), own = part('mine');
+    if (cloud) renderFullText(text, { q, mode, filters });
+    if (mine) {
+      const [r, t] = await Promise.all([P.private.search({ q, mode: mode === 'words' ? 'words' : 'literal' }), gen ? P.private.search({ q, mode: 'title' }) : { results: [] }]);
+      const list = t.results.concat(r.results);
+      if (own.isConnected && (list.length || !cloud)) {
+        own.innerHTML = `<h3 class="ft-title">في مكتبتك الخاصة <span class="muted small">(${fmt(list.length)})</span></h3>
+          ${r.notice && !cloud ? `<div class="notice notice-info">${icon('info')}<div>${esc(r.notice)}</div></div>` : ''}
+          ${list.length ? `<div class="results">${list.map((x, i) => x.kind === 'book' ? bookResultCard(x, i) : quoteCard(x, i)).join('')}</div>` : empty('لا توجد نتائج', 'أضف ملفات الكتب من صفحة كل كتاب لتصبح قابلة للبحث.', 'books')}`;
+        bindResultActions(own, list, { q, mode });
+      }
+    }
+    if (cloud && gen && !filters.book) {
+      const cat = await Cloud.loadCatalog();
+      const t = await P.shamela.search({ q, mode: 'title', filters });
+      const nw = N(q).split(' ').filter(Boolean), names = new Map();
+      cat.books.forEach(b => { if (nw.every(w => b.na.includes(w))) names.set(b.author, (names.get(b.author) || 0) + 1); });
+      if (!titles.isConnected) return;
+      const au = [...names].sort((a, b) => b[1] - a[1]), few = t.results.slice(0, 3);
+      titles.innerHTML = (au.length ? `<h3 class="ft-title">مؤلفون <span class="muted small">(${fmt(au.length)})</span></h3>
+          <div class="chips-row ft-authors">${au.slice(0, 12).map(([a, n]) => `<button type="button" class="chip" data-author="${esc(a)}">${esc(a)} <small>(${fmt(n)})</small></button>`).join('')}</div>` : '') +
+        `<h3 class="ft-title">في أسماء الكتب <span class="muted small">(${fmt(t.total)})</span></h3>` +
+        (few.length ? `<div class="results">${few.map((r, i) => cloudBookCard(r, i)).join('')}</div>${t.total > 3 ? `<div class="ft-more"><button class="btn btn-outline" data-alltitles>عرض كل الكتب (${fmt(t.total)})</button></div>` : ''}`
+                    : `<p class="muted small">لا يوجد كتاب بهذا الاسم.</p>`);
+      bindResultActions(titles, few, { q: '', mode: 'title' });
+      $$('[data-author]', titles).forEach(b => b.addEventListener('click', () => openCloud({ mode: 'author', q: b.dataset.author })));
+      const all = $('[data-alltitles]', titles); if (all) all.addEventListener('click', () => openCloud(Object.assign({ mode: 'title', q }, { century: filters.century || '', subject: filters.subject || '' })));
+    }
   }
 
   function sourceDetail(r) {
@@ -535,11 +653,11 @@
 
   /* ---------- محرك البحث الموحد ---------- */
   Views.search = (initialQ) => {
-    const st = Store.get('searchState', { source: 'shamela', mode: 'words' });
+    const st = Store.get('searchState2', { source: 'all', mode: 'general' });
     // #/search/private/<عبارة> — قادم من المكتبة الخاصة: ابحث في نصوص كتبك مباشرة
     if (initialQ && initialQ.startsWith('private/')) {
       initialQ = initialQ.slice('private/'.length);
-      st.source = 'private'; Store.set('searchState', st);
+      st.source = 'private'; Store.set('searchState2', st);
     }
     view.innerHTML = `${pageHead('محرك البحث العلمي', 'واجهة بحث موحدة: اختر مصدر البحث ونوعه، ثم اكتب عبارتك.')}
       <div class="card">
@@ -548,7 +666,7 @@
             <div class="seg" role="radiogroup" aria-label="مصدر البحث">
               <label><input type="radio" name="source" value="shamela" ${st.source === 'shamela' ? 'checked' : ''}><span>${icon('cloud', 'ic-sm')} المكتبة الشاملة السحابية</span></label>
               <label><input type="radio" name="source" value="private" ${st.source === 'private' ? 'checked' : ''}><span>${icon('books', 'ic-sm')} المكتبة الخاصة</span></label>
-              <label title="مكتبتك الخاصة + الكتب السحابية المتاحة في متصفحك"><input type="radio" name="source" value="all" ${st.source === 'all' ? 'checked' : ''}><span>جميع المصادر</span></label>
+              <label title="مكتبتك الخاصة + كل كتب المكتبة السحابية"><input type="radio" name="source" value="all" ${st.source === 'all' ? 'checked' : ''}><span>جميع المصادر</span></label>
             </div>
           </div>
           <div class="field-row"><span class="field-label">نوع البحث</span>
@@ -568,8 +686,8 @@
     const updateHint = () => {
       const m = MODES.find(x => x.k === form.mode.value);
       const src = form.source.value;
-      $('#modeHint').textContent = (m ? m.h : '') + (src === 'shamela' ? (['literal', 'words'].includes(form.mode.value) ? ' — في المكتبة السحابية يشمل كل الكتب المنزّلة في متصفحك وكتب «نطاق البحث»، دون حاجة لتحديد كتاب.' : ' — في فهرس OpenITI كاملاً.') : '');
-      Store.set('searchState', { source: src, mode: form.mode.value });
+      $('#modeHint').textContent = (m ? m.h : '') + (src === 'shamela' ? (['literal', 'words'].includes(form.mode.value) ? ' — في كل كتب المكتبة السحابية (يحتاج إنترنت).' : ' — في فهرس OpenITI كاملاً.') : '');
+      Store.set('searchState2', { source: src, mode: form.mode.value });
     };
     form.addEventListener('change', updateHint);
     updateHint();
@@ -592,6 +710,10 @@
       if (!q) { toast('اكتب عبارة البحث أولاً'); form.q.focus(); return; }
       out.innerHTML = skeleton();
       try {
+        if (phraseMode(mode)) {
+          pushHistory({ q, source, mode }); renderRecent();
+          await renderPhrase(out, { q, mode, source }); return;
+        }
         const res = await P[source].search({ q, mode });
         renderResults(out, res, { source, mode, q });
         pushHistory({ q, source, mode }); renderRecent();
@@ -605,13 +727,13 @@
   };
 
   /* ---------- المكتبة السحابية (OpenITI) ---------- */
-  const cloudState = { mode: 'title', q: '', century: '', subject: '' };
+  const cloudState = { mode: 'general', q: '', century: '', subject: '', book: '' };
   Views.shamela = async () => {
     const TABS = [
-      ['title', 'باسم الكتاب'], ['author', 'باسم المؤلف'], ['literal', 'عبارة / نص حرفي'],
+      ['general', 'بحث عام'], ['title', 'باسم الكتاب'], ['author', 'باسم المؤلف'], ['literal', 'عبارة / نص حرفي'],
       ['words', 'كلمات مفتاحية'], ['semantic', 'بحث دلالي']
     ];
-    const phrase = m => m === 'literal' || m === 'words';
+    const phrase = phraseMode;
     view.innerHTML = `${pageHead('المكتبة الشاملة السحابية', 'بحث حقيقي في نصوص التراث العربي عبر الإنترنت، مع عرض كل نص بمصدره وطبعته وجزئه وصفحته، واستيراد ما تحتاجه إلى مكتبتك.',
       `<a class="btn btn-outline" href="${P.CONFIG.shamela.officialSite}" target="_blank" rel="noopener noreferrer">${icon('external')} زيارة المكتبة الشاملة</a>
        <a class="btn btn-outline" href="#/compare">${icon('compare')} المقارنة</a>`)}
@@ -635,43 +757,23 @@
       <div id="shResults">${empty('جارٍ تحميل الفهرس…', 'يُحمَّل فهرس الكتب مرة واحدة من ملفات المنصة.', 'cloud')}</div>`;
 
     const form = $('#shForm'), out = $('#shResults');
-    const placeholders = { title: 'اكتب اسم الكتاب… مثل: الإصابة، تاريخ بغداد', author: 'اكتب اسم المؤلف… مثل: ابن حجر، الذهبي', literal: 'اكتب العبارة كما وردت…', words: 'اكتب الكلمات المفتاحية…', semantic: 'صِف المعنى الذي تبحث عنه…' };
+    const placeholders = { general: 'اكتب كلمة أو عبارة أو اسم كتاب أو مؤلف…', title: 'اكتب اسم الكتاب… مثل: الإصابة، تاريخ بغداد', author: 'اكتب اسم المؤلف… مثل: ابن حجر، الذهبي', literal: 'اكتب العبارة كما وردت…', words: 'اكتب الكلمات المفتاحية…', semantic: 'صِف المعنى الذي تبحث عنه…' };
     const hints = {
+      general: 'يبحث في أسماء الكتب والمؤلفين ونصوص الكتب كلها دفعة واحدة. البحث في النصوص يحتاج إنترنت.',
       title: 'يبحث في عناوين كتب الفهرس كله فوراً، ولا يحتاج إنترنت.',
       author: 'يبحث في أسماء المؤلفين في الفهرس كله فوراً، ولا يحتاج إنترنت.',
-      literal: 'يطابق العبارة كما هي في كل الكتب السحابية المتاحة في متصفحك (المنزّلة سابقاً) وكتب «نطاق البحث»، مع تجاوز التشكيل والهمزات. لا يلزم تحديد كتاب.',
-      words: 'يطابق المقاطع التي فيها كل الكلمات في كل الكتب السحابية المتاحة في متصفحك وكتب «نطاق البحث».',
+      literal: 'يطابق العبارة بلفظها في نصوص كل كتب المكتبة، مع تجاوز التشكيل والهمزات والسوابق المتصلة (و، ف، بـ، لـ، الـ).',
+      words: 'يجد المواضع التي تتقارب فيها كل الكلمات (ضمن ٤٠ كلمة) بأي ترتيب، في نصوص كل كتب المكتبة.',
       semantic: 'غير متاح بعد: يتطلب فهرس تضمين على خادم.'
     };
 
     function renderScope() {
       const box = $('#scopeBox'); if (!box) return;
-      const s = Cloud.getScope();
-      const show = phrase(cloudState.mode);
-      box.hidden = !show;
-      $('#shFilters').hidden = show;
-      if (!show) { box.innerHTML = ''; return; }
-      box.innerHTML = `<div class="scope-box">
-        <div class="scope-head"><strong>${icon('books', 'ic-sm')} نطاق البحث</strong> <span class="muted small">(${fmt(s.length)} من ${fmt(Cloud.SCOPE_MAX)} كتب)</span></div>
-        ${s.length ? `<div class="chips-row">${s.map(x => `<span class="chip scope-chip">${esc(x.title)} <small>${esc(x.author)}</small><button type="button" data-unscope="${esc(x.id)}" aria-label="إزالة ${esc(x.title)} من النطاق">×</button></span>`).join('')}</div>`
-                   : `<p class="muted small">لا يلزم الاختيار: البحث يشمل تلقائياً كل كتاب نُزّل نصه سابقاً. أضف من هنا كتباً جديدة تريد أن يشملها البحث (يُنزَّل نصها مرة واحدة).</p>`}
-        <div class="scope-add">
-          <input class="input" id="scopeQ" type="search" placeholder="أضف كتاباً إلى النطاق: اكتب جزءاً من اسمه…" autocomplete="off" aria-label="إضافة كتاب إلى نطاق البحث">
-          <div id="scopeSug" class="scope-sug"></div>
-        </div>
-      </div>`;
-      $$('[data-unscope]', box).forEach(b => b.addEventListener('click', () => { Cloud.removeFromScope(b.dataset.unscope); renderScope(); }));
-      const sq = $('#scopeQ'), sug = $('#scopeSug');
-      sq.addEventListener('input', () => {
-        const v = sq.value.trim();
-        const list = v.length < 2 ? [] : Cloud.suggest(v, 7);
-        sug.innerHTML = list.map(b => `<button type="button" data-add="${esc(b.id)}">${esc(b.title)} <small>— ${esc(b.author)}${b.date ? ` (ت ${fmt(b.date)})` : ''}</small></button>`).join('');
-        $$('[data-add]', sug).forEach(btn => btn.addEventListener('click', () => {
-          const r = Cloud.addToScope(Cloud.byId(btn.dataset.add));
-          if (!r.ok) { toast(r.reason, 'error'); return; }
-          renderScope(); $('#scopeQ') && $('#scopeQ').focus();
-        }));
-      });
+      const b = phrase(cloudState.mode) && cloudState.book ? Cloud.byId(cloudState.book) : null;
+      box.innerHTML = b ? `<div class="scope-box"><strong>${icon('books', 'ic-sm')} البحث داخل كتاب:</strong>
+        <span class="chip scope-chip">${esc(b.title)} <small>${esc(b.author)}</small><button type="button" id="unBook" aria-label="العودة إلى البحث في كل الكتب">×</button></span></div>` : '';
+      $('#shFilters').hidden = !!b;
+      if (b) $('#unBook').addEventListener('click', () => { cloudState.book = ''; renderScope(); if (form.q.value.trim()) run(); });
     }
 
     function setMode(m) {
@@ -688,13 +790,15 @@
       cloudState.q = q;
       if (!q && !(cloudState.mode === 'title' && (form.century.value || form.subject.value))) { toast('اكتب عبارة البحث أولاً'); form.q.focus(); return; }
       ran = true;
-      const prog = (p, stage) => { const el = $('#shProg'); if (el) el.innerHTML = `<span class="spin" aria-hidden="true"></span> ${esc(stage)} <strong>${pct(p)}</strong>`; };
-      out.innerHTML = phrase(cloudState.mode)
-        ? `<div class="card"><p class="hint" id="shProg"><span class="spin" aria-hidden="true"></span> جارٍ البحث…</p>${progressBar(0, true)}</div>`
-        : skeleton();
+      out.innerHTML = skeleton();
       try {
-        const res = await P.shamela.search({ q, mode: cloudState.mode, filters: { century: form.century.value, subject: form.subject.value }, onProgress: prog });
-        renderResults(out, res, { source: 'shamela', mode: cloudState.mode, q, onScope: renderScope });
+        if (phrase(cloudState.mode)) {
+          pushHistory({ q, source: 'shamela', mode: cloudState.mode });
+          await renderPhrase(out, { q, mode: cloudState.mode, source: 'shamela', filters: cloudState.book ? { book: cloudState.book } : { century: form.century.value, subject: form.subject.value } });
+          return;
+        }
+        const res = await P.shamela.search({ q, mode: cloudState.mode, filters: { century: form.century.value, subject: form.subject.value } });
+        renderResults(out, res, { source: 'shamela', mode: cloudState.mode, q });
         if (q) pushHistory({ q, source: 'shamela', mode: cloudState.mode });
       } catch (err) {
         console.error(err);
@@ -714,8 +818,9 @@
       $('#fSubject').insertAdjacentHTML('beforeend', f.subjects.map(s => `<option ${s === cloudState.subject ? 'selected' : ''}>${esc(s)}</option>`).join(''));
       $$('select', form).forEach(s => s.addEventListener('change', () => { cloudState.century = form.century.value; cloudState.subject = form.subject.value; if (ran || form.q.value.trim()) run(); }));
       $('#clearF').addEventListener('click', () => { $$('select', form).forEach(s => s.value = ''); cloudState.century = cloudState.subject = ''; if (ran) run(); });
+      renderScope();
       if (cloudState.q) run();
-      else out.innerHTML = empty(`فهرس ${fmt(f.total)} كتاب جاهز`, 'ابحث باسم كتاب أو مؤلف، أو اختر قرناً وموضوعاً لتصفح الكتب. البحث بعبارة يشمل كل الكتب المنزّلة في متصفحك، وتضيف إليه كتباً جديدة بـ«أضف إلى نطاق البحث».', 'cloud');
+      else out.innerHTML = empty(`فهرس ${fmt(f.total)} كتاب جاهز`, 'اكتب كلمة أو عبارة أو اسم كتاب أو مؤلف، وسيُبحث في الكتب كلها.', 'cloud');
     } catch (e) {
       out.innerHTML = `<div class="notice notice-warn">${icon('info')}<div>${esc(e.message || e)}</div></div>`;
     }
