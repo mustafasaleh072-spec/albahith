@@ -221,10 +221,25 @@ window.Providers = (function () {
     ? new ShamelaApiProvider(CONFIG.shamela)
     : (window.Cloud ? window.Cloud.provider : new DemoShamelaProvider());
 
+  const privateLib = new PrivateLibraryProvider();
+  // جميع المصادر: المكتبة الخاصة + المكتبة السحابية معاً، والنتائج مدموجة (مكتبتك أولاً)
+  const all = {
+    isDemo: false,
+    async search(args) {
+      const [a, b] = await Promise.allSettled([privateLib.search(args), shamela.search(args)]);
+      const res = [], notes = [];
+      if (a.status === 'fulfilled') { res.push(...(a.value.results || [])); if (a.value.notice) notes.push('المكتبة الخاصة: ' + a.value.notice); }
+      else notes.push('تعذّر البحث في المكتبة الخاصة: ' + (a.reason && a.reason.message || a.reason));
+      if (b.status === 'fulfilled') { res.push(...(b.value.results || [])); if (b.value.notice) notes.push('المكتبة السحابية: ' + b.value.notice); }
+      else notes.push('تعذّر البحث في المكتبة السحابية: ' + (b.reason && b.reason.message || b.reason));
+      return { demo: false, results: res, notice: notes.join(' — ') || null };
+    }
+  };
+
   return {
     CONFIG, MODE_LABELS, highlight,
-    shamela,
-    private: new PrivateLibraryProvider(),
+    shamela, all,
+    private: privateLib,
     ocr: OcrProvider,
     ai: AiProvider
   };

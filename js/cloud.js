@@ -89,6 +89,19 @@ window.Cloud = (function () {
   }
   function removeFromScope(id) { window.Store.set('cloudScope', getScope().filter(x => x.id !== id)); }
 
+  // كتب سحابية نُزّل نصها سابقاً وحُفظ في المتصفح — يُبحث فيها فوراً دون تنزيل ودون حد للعدد
+  async function downloadedIds() {
+    await loadCatalog();
+    const ks = await window.TextDB.keys().catch(() => []);
+    const ids = new Set();
+    ks.forEach(k => {
+      k = String(k); if (!k.startsWith('cloud.')) return;
+      const id = k.slice(6).split('.').slice(0, 2).join('.');
+      if (cat.byId.has(id)) ids.add(id);
+    });
+    return [...ids];
+  }
+
   /* ---------- نص كتاب سحابي (مع حفظ محلي) ---------- */
   async function getText(b, onProgress) {
     const v = versionInfo(b, preferredVersion(b));
@@ -167,16 +180,19 @@ window.Cloud = (function () {
           results: all.slice(0, 60).map(b => cloudBookResult(b))
         };
       }
-      const ids = filters.scope || getScope().map(x => x.id);
+      // لا يلزم اختيار كتب: يُبحث في كل الكتب المتاحة في متصفحك (المنزّلة سابقاً) + كتب «نطاق البحث» إن وُجدت
+      const scoped = filters.scope || getScope().map(x => x.id);
+      const have = await downloadedIds();
+      const ids = [...new Set([...scoped, ...have])];
       if (!ids.length) {
         return { demo: false, results: [], needScope: true,
-          notice: 'البحث بعبارة يجري داخل «نطاق البحث»: اختر الكتب أولاً (ابحث باسم الكتاب أو المؤلف ثم اضغط «أضف إلى نطاق البحث»). البحث النصي في المدوّنة كلها دفعة واحدة يتطلب خادم فهرسة.' };
+          notice: 'لا توجد بعد كتب سحابية منزّلة في متصفحك ليُبحث فيها. ابحث «باسم الكتاب» أو «باسم المؤلف» ثم اضغط «أضف إلى نطاق البحث» (يُنزَّل نصه مرة واحدة ويبقى متاحاً للبحث دائماً). البحث في المدوّنة كلها (نحو ٨٧٠٠ كتاب) دفعة واحدة يتطلب خادم فهرسة.' };
       }
       const r = await searchScope({ q: query, mode, ids, onProgress });
       const n = ids.length;
       return {
         demo: false, results: r.results.slice(0, 300),
-        notice: [`بُحث في ${ar(n)} ${n === 1 ? 'كتاب' : 'كتب'} من نطاق البحث${r.results.length > 300 ? ` — عُرضت أول ٣٠٠ من ${ar(r.results.length)} نتيجة` : ''}.`,
+        notice: [`بُحث في كل الكتب السحابية المتاحة في متصفحك: ${ar(n)} ${n === 1 ? 'كتاب' : (n <= 10 ? 'كتب' : 'كتاباً')}${r.results.length > 300 ? ` — عُرضت أول ٣٠٠ من ${ar(r.results.length)} نتيجة` : ''}. لإضافة كتب أخرى إلى البحث: ابحث باسمها ثم «أضف إلى نطاق البحث».`,
                  r.failed.length ? 'تعذّر: ' + r.failed.join('؛ ') : ''].filter(Boolean).join(' ')
       };
     }
@@ -213,6 +229,6 @@ window.Cloud = (function () {
   }
   function suggest(q, limit = 8) { return cat ? findBooks(q, 'title').slice(0, limit) : []; }
 
-  return { loadCatalog, provider, facets, suggest, getScope, addToScope, removeFromScope, importToLibrary,
+  return { loadCatalog, provider, downloadedIds, facets, suggest, getScope, addToScope, removeFromScope, importToLibrary,
            byId: id => cat && cat.byId.get(id), SCOPE_MAX, century };
 })();

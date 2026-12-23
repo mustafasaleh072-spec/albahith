@@ -70,9 +70,18 @@ window.TextDB = (function () {
     if (!dbp) {
       dbp = new Promise((res, rej) => {
         if (!('indexedDB' in window)) { rej(new Error('المتصفح لا يدعم IndexedDB')); return; }
-        const r = indexedDB.open(DB, VERSION);
+        const r = indexedDB.open(DB);   // بلا رقم: يفتح الإصدار الحالي أياً كان (قاعدة جديدة تبدأ بالإصدار ١)
         r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE); };
-        r.onsuccess = () => res(r.result);
+        r.onsuccess = () => {
+          const db = r.result;
+          if (db.objectStoreNames.contains(STORE)) { res(db); return; }
+          // قاعدة موجودة بلا مخزن النصوص (أُنشئت ناقصة): نرفع الإصدار لإنشائه
+          const v = db.version + 1; db.close();
+          const r2 = indexedDB.open(DB, v);
+          r2.onupgradeneeded = () => { if (!r2.result.objectStoreNames.contains(STORE)) r2.result.createObjectStore(STORE); };
+          r2.onsuccess = () => res(r2.result);
+          r2.onerror = () => rej(r2.error);
+        };
         r.onerror = () => rej(r.error);
         r.onblocked = () => rej(new Error('قاعدة البيانات مشغولة في تبويب آخر'));
       });
@@ -109,6 +118,7 @@ window.TextDB = (function () {
     return v == null ? null : v;
   }
   async function del(key) { forget(key); await tx('readwrite', s => s.delete(key)); }
+  async function keys() { return (await tx('readonly', s => s.getAllKeys())) || []; }
   async function clear() { cache.clear(); cacheSize = 0; await tx('readwrite', s => s.clear()); }
 
   async function estimate() {
@@ -135,7 +145,7 @@ window.TextDB = (function () {
     return old.length;
   }
 
-  return { put, get, del, clear, estimate, requestPersist, isQuotaError, migrate };
+  return { put, get, del, keys, clear, estimate, requestPersist, isQuotaError, migrate };
 })();
 
 /* أغلفة الكتب: صورة مصغّرة (JPEG بصيغة data URL) لكل كتاب في IndexedDB،
